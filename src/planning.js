@@ -100,7 +100,7 @@ const WWPlanning = (() => {
             keep(awakeStates,cursor+m,state.score+cost(wake,m),state,'awake',cursor);
         }
         const next=new Map();
-        const choices=pin?.profile?[pin.profile]:pin&&pin.minutes!==null?['standard']:Object.keys(profiles);
+        const choices=pin?.profile?[pin.profile]:pin&&pin.minutes!==null?['standard']:['standard','long'];
         for(const [cursor,state] of awakeStates){
           const nextAppointment=periods.filter(a=>a.end>cursor).reduce((first,a)=>Math.min(first,a.start),horizon);
           for(const profile of choices){
@@ -137,7 +137,7 @@ const WWPlanning = (() => {
         selected.push({...best, bedtime:target, deviation:0, events:[...best.events.slice(0,-1),{...last,end:target,minutes}],optionLabel:'Keep target bedtime'});
       }
     }else if(compare){
-      const variants=standard.slice(1).concat(solve('long').slice(0,1),solve('short').slice(0,1));
+      const variants=standard.slice(1).concat(solve('long').slice(0,1));
       const diverse=(a,b)=>a.count!==b.count||Math.abs(a.bedtime-b.bedtime)>=15*minute||
         a.events.some((e,i)=>e.kind==='nap'&&Math.abs(e.minutes-b.events[i].minutes)>=15);
       // Include a different count when feasible, then the strongest distinct remaining option.

@@ -1,11 +1,11 @@
 {
   "schema": 1,
   "channel": "test",
-  "sequence": 14,
-  "version": "2.1.8",
-  "sha256": "b1f206001d830b34bb2d43055ba4a5d8374b30d4cbaba4c68e6b2d44b83f6c42",
-  "path": "releases/b1f206001d830b34bb2d43055ba4a5d8374b30d4cbaba4c68e6b2d44b83f6c42.js",
-  "bytes": 152258,
+  "sequence": 15,
+  "version": "2.2.0",
+  "sha256": "ff5b99a1b24fbf0686be62bb720c855e270a129aff8d19e5bea48c3d4de7d0a0",
+  "path": "releases/ff5b99a1b24fbf0686be62bb720c855e270a129aff8d19e5bea48c3d4de7d0a0.js",
+  "bytes": 155628,
   "minLauncher": 1,
   "dataSchema": 1
 }

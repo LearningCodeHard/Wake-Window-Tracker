@@ -4,6 +4,10 @@ async function runWakeWindow(runtime={}) {
   const BOOKMARK=testChannel?'WakeWindowTestShared':'WakeWindowShared';
   const input=Object.prototype.hasOwnProperty.call(runtime,'input')?runtime.input:args.shortcutParameter;
   const demo=(testChannel&&runtime.mode!=='folder')||(typeof input==='string' && input.trim().toUpperCase()==='DEMO');
+  const quick=typeof input==='string'&&input.trim().toUpperCase()==='QUICK';
+  const themeKey='ww_theme_'+(runtime.channel||'manual');
+  let undo=null;
+  const fingerprint=rows=>JSON.stringify(rows.map(r=>r.id).sort());
   const fm=FileManager.iCloud();
   let root=null,date=null,demoNow=Date.parse('2026-10-05T16:00:00.000Z'),demoRecords=[];
   let snapshot,lastSavedAt=null,commandSaveConfirmed=false;
@@ -13,7 +17,8 @@ async function runWakeWindow(runtime={}) {
   const device=()=>{const key='ww_device_v1';if(!Keychain.contains(key))Keychain.set(key,uuid());return Keychain.get(key);};
   function record(entity,value,base,deleted=false){return {schema:1,id:uuid(),entity,value,base:base||null,deleted,at:new Date(now()).toISOString(),device:demo?'demo':device()};}
   const path=(a,b)=>fm.joinPath(a,b);
-  function dir(name){const p=path(root,name);if(!fm.fileExists(p))fm.createDirectory(p,true);return p;}
+  function dir(name){const p=path(root,name);if(!quick&&!fm.fileExists(p))fm.createDirectory(p,true);return p;}
+  function list(p){return quick&&!fm.fileExists(p)?[]:fm.listContents(p);}
   // Record filenames are immutable. Still list the folder on every refresh to discover other devices' edits.
   const recordCache=new Map();
   async function readFile(p){
@@ -26,14 +31,19 @@ async function runWakeWindow(runtime={}) {
   async function readRecords(selectedDate){
     if(demo)return demoRecords.filter(r=>r.entity==='settings'||r.entity.includes(selectedDate));
     const configPath=dir('settings'),eventPath=dir('events');
-    const paths=fm.listContents(configPath).filter(n=>n.endsWith('.json')).map(n=>path(configPath,n)).concat(fm.listContents(eventPath).filter(n=>n.startsWith(selectedDate+'__')&&n.endsWith('.json')).map(n=>path(eventPath,n)));
+    const paths=list(configPath).filter(n=>n.endsWith('.json')).map(n=>path(configPath,n)).concat(list(eventPath).filter(n=>n.startsWith(selectedDate+'__')&&n.endsWith('.json')).map(n=>path(eventPath,n)));
     const all=[];for(const p of paths){try{all.push(await readFile(p));}catch(e){throw Error(`Could not read a shared record (${fm.fileName(p,true)}). Open the shared folder in Files, let iCloud download it, and retry. ${e.message}`);}}
     return all;
   }
   async function readProbes(){if(demo)return [];const p=dir('checks'),out=[];for(const f of fm.listContents(p).filter(n=>n.endsWith('.json'))){out.push(await readFile(path(p,f)));}return out.sort((a,b)=>b.at.localeCompare(a.at)).slice(0,20);}
   async function load(selectedDate,imported=null){
     snapshot=readDay(await readRecords(selectedDate),selectedDate);
-    snapshot.probes=await readProbes();snapshot.imported=imported;
+    snapshot.probes=quick?[]:await readProbes();
+    if(undo&&undo.date===selectedDate)snapshot.undo={id:undo.id,label:undo.label};
+    if(!quick&&Keychain.contains(themeKey)){
+      const t=Keychain.get(themeKey);
+      if(['light','dark'].includes(t))snapshot.appearance=t;
+    }snapshot.imported=imported;
     date=selectedDate;return snapshot;
   }
   function readDay(records,selectedDate){
@@ -63,8 +73,9 @@ async function runWakeWindow(runtime={}) {
     if(unique.length&&!view.day.morning)view.warnings.push('Morning wake is not logged. The earlier part of the day may be incomplete.');
     return view;
   }
-  async function writeEvent(entity,value,base,selectedDate,deleted=false,expectedSignature=null){
+  async function writeEvent(entity,value,base,selectedDate,deleted=false,expectedSignature=null,reversing=null){
     const records=await readRecords(selectedDate);
+    if(reversing&&fingerprint(records)!==reversing.after)throw Error('Records changed. Refresh before editing.');
     const approval=expectedSignature!==null;
     const current=approval?readDay(records,selectedDate):WW.reduce(records).latest[entity];
     const currentBase=approval?current.revisions.approval:current?.id||null;
@@ -73,11 +84,21 @@ async function runWakeWindow(runtime={}) {
     const r=record(entity,value,base,deleted);
     if(demo)demoRecords.push(r);
     else{const folder=dir(entity==='settings'?'settings':'events');const filename=(entity==='settings'?'settings':selectedDate)+'__'+r.id+'.json';const p=path(folder,filename);fm.writeString(p,JSON.stringify(r));const check=await readFile(p);if(check.id!==r.id)throw Error('The local save could not be confirmed. Refresh before retrying.');}
+    const before=WW.reduce(records);
+    const previous=before.latest[entity];
+    const label={settings:'settings change',planning:'plan edit',approval:'approval',nap:'nap edit',morning:'morning wake',bedtime:'bedtime change'}[entity.split(':')[0]];
+    undo=reversing||!label||before.conflicts.length||value?.resolved||snapshot.approvalVersions?.length?null:
+      {id:r.id,entity,date:selectedDate,previous,label,after:fingerprint([...records,r])};
     lastSavedAt=Date.now();commandSaveConfirmed=true;
   }
   async function process(cmd){
     commandSaveConfirmed=false;
     const d=cmd.data||{};let message='';const action=cmd.action;
+    if(action==='appearance'){
+      if(!['light','dark'].includes(d.theme))throw Error('Invalid appearance.');
+      Keychain.set(themeKey,d.theme);
+      return {};
+    }
     if(action==='updates'){
       if(typeof runtime.updates!=='function')throw Error('Open update settings from the installed launcher.');
       return {message:await runtime.updates()};
@@ -94,7 +115,12 @@ async function runWakeWindow(runtime={}) {
     }
     const selectedDate=d.date||date;
     const fresh=await load(selectedDate);const s=fresh.settings;
-    if(action==='approvePlan'||action==='resolveApproval'){
+    if(action==='undo'){
+      if(!undo||undo.id!==d.id||undo.date!==selectedDate)throw Error('Undo is no longer available.');
+      const {entity,previous,id}=undo;
+      await writeEvent(entity,previous?.value??null,id,selectedDate,!previous||!!previous.deleted,null,undo);
+      message='Last edit undone.';
+    }else if(action==='approvePlan'||action==='resolveApproval'){
       const signature=WW.approval.signature(fresh),base=fresh.revisions.approval;
       if(d.signature!==signature)throw Error('The day or an approval changed. Refresh and review the latest schedule.');
       let value;
@@ -133,7 +159,7 @@ async function runWakeWindow(runtime={}) {
         const start=d.start?WW.wall(selectedDate,d.start,s.timezone):null,minutes=d.minutes===null||d.minutes===''?null:Number(d.minutes);
         if(start!==null&&Date.parse(start)<now())throw Error('A new pinned start must be now or in the future.');
         const profiles=WW.napProfiles(s),profile=d.profile||null;
-        if(profile&&!Object.prototype.hasOwnProperty.call(profiles,profile))throw Error('Choose a valid nap profile.');
+        if(profile==='short'||profile&&!Object.prototype.hasOwnProperty.call(profiles,profile))throw Error('Choose a valid nap profile.');
         if(minutes!==null&&(!Number.isInteger(minutes)||minutes<1||minutes>600))throw Error('Use a whole duration between 1 and 600 minutes.');
         const index=planning.pins.findIndex(x=>x.ordinal===ordinal);
         const p={id:index>=0?planning.pins[index].id:uuid(),ordinal,start,minutes,...(profile?{profile}:{}),anchors:actual.map(WW.napIdentity)};
@@ -192,6 +218,30 @@ async function runWakeWindow(runtime={}) {
     }else throw Error('Unknown dashboard action.');
     return {snapshot:await load(selectedDate),message};
   }
+  function quickView(v){
+    const t=now(),zone=v.settings.timezone;
+    const fmt=x=>new Intl.DateTimeFormat('en-US',{timeZone:zone,hour:'numeric',minute:'2-digit'}).format(new Date(x));
+    const active=v.day.naps.find(n=>n.end===null);
+    const lines=[(testChannel?(demo?'TEST · Demo · ':'TEST · '):'')+'Graham · '+v.date];
+    if(active)lines.push('Sleeping · Expected wake '+fmt(active.expectedEnd));
+    else lines.push('Completed naps · '+v.day.naps.length);
+    const a=v.approved;
+    if(v.conflicts.length||v.approvalVersions.length||active&&Date.parse(active.expectedEnd)<=t||
+       a&&(WW.approval.changes(v,a).length||WW.approval.overdue(v,a,t))){
+      lines.push('Review needed · Open planner.');
+    }else{
+      const plan=a?.plan||WW.alternatives(v.day,v.settings,t)[0];
+      if(!plan?.bedtime||plan.bedtime<=t)lines.push(plan?.message||'Open planner to review today.');
+      else{
+        lines.push(a?'Approved':'Suggested');
+        for(const n of plan.events.filter(e=>e.kind==='nap'&&e.start>t&&e.ordinal>v.day.naps.length))
+          lines.push('Nap '+n.ordinal+' · '+fmt(n.start)+' – '+fmt(n.end));
+        lines.push('Bedtime · '+fmt(plan.bedtime));
+      }
+    }
+    return lines.join('\n');
+  }
+  try{
   if(demo){
     date='2026-10-05';demoRecords=[record('settings',WW.copy(WW.defaults),null),record('nap:'+date+':sample',{start:'2026-10-05T15:00:00.000Z',end:'2026-10-05T16:00:00.000Z'},null)];
   }else{
@@ -204,10 +254,15 @@ async function runWakeWindow(runtime={}) {
       if(testing===production||testing.startsWith(production+'/')||production.startsWith(testing+'/'))throw Error('Test and production folders must be separate, with neither inside the other. Choose a separate sibling folder.');
     }
     // Read settings first to determine the household date.
-    const configs=[];for(const f of fm.listContents(dir('settings')).filter(f=>f.endsWith('.json')))configs.push(await readFile(path(dir('settings'),f)));
+    const configs=[];for(const f of list(dir('settings')).filter(f=>f.endsWith('.json')))configs.push(await readFile(path(dir('settings'),f)));
     const latest=WW.reduce(configs).latest.settings;const s=latest?latest.value:WW.copy(WW.defaults);date=WW.parts(now(),s.timezone).date;
   }
   await load(date);
+  if(quick){Script.setShortcutOutput(quickView(snapshot));return;}
+  }catch(error){
+    if(!quick)throw error;
+    Script.setShortcutOutput('Planner unavailable · '+error.message);return;
+  }
   let imported=null;
   if(!demo && input!=null && String(input).trim() && String(input).trim().toUpperCase()!=='OPEN'){
     imported=WW.parseOCR(typeof input==='object'?JSON.stringify(input):String(input),now(),snapshot.settings.timezone,snapshot.settings.nap.ideal);

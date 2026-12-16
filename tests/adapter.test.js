@@ -33,7 +33,7 @@ async function run(store,commands=[],input='OPEN',runtime=null){
  let code=source;
  if(runtime){const m=JSON.parse(fs.readFileSync(require('node:path').join(__dirname,'../channels/'+runtime.channel+'.json'),'utf8'));code=fs.readFileSync(require('node:path').join(__dirname,'../'+m.path),'utf8')+'\nawait module.exports.run(runtime);';}
  const fn=new AsyncFunction('args','FileManager','UUID','Keychain','WebView','Script','Alert','Date','module','runtime',code);
- await fn({shortcutParameter:input},{iCloud:()=>manager},{string:()=>String(++store.serial).padStart(8,'0')},{contains:()=>true,get:()=> 'test-device'},WebView,{complete:()=>{assert.ok(dismissed,'script must stay alive until dashboard dismissal');finished=true;}},Alert,FixedDate,{exports:{}},runtime);
+ await fn({shortcutParameter:input},{iCloud:()=>manager},{string:()=>String(++store.serial).padStart(8,'0')},{contains:k=>store.keys?.has(k)||k==='ww_device_v1',get:k=>store.keys?.get(k)||'test-device',set:(k,v)=>(store.keys??=new Map()).set(k,v)},WebView,{setShortcutOutput:v=>store.output=v,complete:()=>{assert.ok(dismissed,'script must stay alive until dashboard dismissal');finished=true;}},Alert,FixedDate,{exports:{}},runtime);
  return {snap,responses,alerts,finished,presented,dismissed};
 }
 const command=(id,action,data)=>({id,action,data});
@@ -297,4 +297,50 @@ test('releasing an approved pin syncs its removal and keeps the approved schedul
  assert.equal(otherPhone.snap.day.planning.pins.length,0);
  assert.equal(JSON.stringify(otherPhone.snap.approved),JSON.stringify(pinned.snap.approved));
  assert.equal(planner.plan(otherPhone.snap.day,otherPhone.snap.settings,otherPhone.snap.now).events.find(e=>e.kind==='nap').pinned,false);
+});
+
+const v22={channel:'test',mode:'demo',version:'2.2.0',input:'OPEN'};
+const undoCommand=s=>command(9,'undo',{id:s.undo.id,date:s.date});
+test('Undo restores a previous target and consumes the undo once',async()=>{
+ const r=await run(shared(),[command(1,'bedtime',{time:'19:15'}),s=>command(2,'bedtime',{time:'20:15',base:s.revisions.bedtime}),undoCommand],'OPEN',v22);
+ assert.equal(r.snap.day.bedtime,'19:15');assert.equal(r.snap.undo,undefined);
+});
+test('Undo restores a removed nap',async()=>{
+ const r=await run(shared(),[s=>command(1,'deleteNap',{entity:s.day.naps[0].entity,base:s.day.naps[0].revision}),undoCommand],'OPEN',v22);
+ assert.equal(r.snap.day.naps.length,1);assert.equal(r.responses[1].saveConfirmed,true);
+});
+function testStorage(){
+ const store=shared();store.dirs.add('/testing');store.bookmarks={WakeWindowShared:'/shared',WakeWindowTestShared:'/testing'};return store;
+}
+test('Undo declines a stale edit after a second device writes',async()=>{
+ const store=testStorage();
+ const r=await run(store,[command(1,'bedtime',{time:'19:15'}),s=>{
+  store.files.set('/testing/events/'+s.date+'__b.json',JSON.stringify({entity:'bedtime:'+s.date,id:'other',base:s.revisions.bedtime,value:'20:00',at:new Date(fixed).toISOString(),schema:1}));
+  return undoCommand(s);
+ }],'OPEN',{...v22,mode:'folder'});
+ assert.match(r.responses[1].error,/Records changed/);assert.equal(store.files.size,2);
+});
+test('QUICK returns the remaining day with no presentation or shared writes',async()=>{
+ const store=testStorage();
+ const r=await run(store,[],'QUICK',{...v22,input:'QUICK'});
+ assert.equal(r.presented,false);assert.match(store.output,/Demo.*[\s\S]*Nap 2[\s\S]*Bedtime/);
+ const folder=await run(store,[],'QUICK',{...v22,input:'QUICK',mode:'folder'});
+ assert.equal(folder.presented,false);assert.match(store.output,/TEST · Graham · 2026/);assert.equal(store.files.size,0);assert.equal(store.dirs.size,2);
+});
+test('Theme survives reopening locally in both directions',async()=>{
+ const store=testStorage();
+ for(const theme of ['light','dark']){
+  await run(store,[command(1,'appearance',{theme})],'OPEN',v22);
+  assert.equal((await run(store,[],'OPEN',v22)).snap.appearance,theme);
+ }
+ assert.equal(store.files.size,0);
+});
+test('Quick view reads an approved plan from the separate folder without modifying it',async()=>{
+ const store=testStorage(),runtime={...v22,mode:'folder'};
+ const result=await run(store,[command(1,'morning',{time:'09:45'}),s=>command(2,'approvePlan',{generatedAt:fixed,index:0,signature:planner.approval.signature(s)})],'OPEN',runtime);
+ assert.ok(result.snap.approved);
+ const previous=[...store.files];
+ await run(store,[],'QUICK',{...runtime,input:'QUICK'});
+ assert.match(store.output,/Approved[\s\S]*Nap 1[\s\S]*Bedtime/);
+ assert.deepEqual([...store.files],previous);
 });

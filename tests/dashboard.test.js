@@ -369,3 +369,13 @@ test('a failed render settles a confirmed save and clears busy state',async()=>{
  await save;assert.match(s.nodes.get('modalError').textContent,/Save confirmed locally/);
  assert.ok(!s.nodes.get('body').classList.contains('native-busy'));
 });
+
+test('Only Standard and Long remain available in settings and new pins',()=>{
+ const s=screen();s.run('settingsSheet()');
+ assert.doesNotMatch(s.nodes.get('modalBody').innerHTML,/Short nap/);
+ s.run('pinSheet(2)');
+ const body=s.nodes.get('modalBody').innerHTML;
+ assert.doesNotMatch(body,/value="short"/);assert.match(body,/value="standard"/);assert.match(body,/value="long"/);
+ s.run('S.undo={id:"a",label:"nap edit"};moreSheet()');
+ assert.match(s.nodes.get('modalBody').innerHTML,/Undo nap edit/);
+});

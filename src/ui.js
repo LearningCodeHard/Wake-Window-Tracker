@@ -102,7 +102,7 @@ function enteredNapCounts(){
 async function saveNapCounts(){
   await act('napCounts',{...napCountsEdit,...enteredNapCounts()});
 }
-const durationLabels={short:'Short nap',nap:'Standard nap',long:'Long nap',first:'First wake window',second:'Second wake window',later:'Later wake windows',final:'Final wake window'};
+const durationLabels={nap:'Standard nap',long:'Long nap',first:'First wake window',second:'Second wake window',later:'Later wake windows',final:'Final wake window'};
 function settingsSheet(){
   window.settingsBase=S.revisions.settings;
   const profiles=WW.napProfiles(S.settings);
@@ -116,7 +116,7 @@ function settingsSheet(){
     <div class="settings-card">${napCountFields(WW.napCounts(S.settings))}<p>The maximum includes recorded and active naps.</p></div>
   </section>
   <section class="settings-section"><h3>Nap duration profiles <span>Minutes</span></h3>
-    <div class="settings-card">${rangeFields(['short','nap','long'])}<p>The planner selects a profile automatically. Tap a planned nap to override it.</p></div>
+    <div class="settings-card">${rangeFields(['nap','long'])}<p>The planner selects a profile automatically. Tap a planned nap to override it.</p></div>
   </section>
   <section class="settings-section"><h3>Wake windows <span>Minutes</span></h3>
     <div class="settings-card">${rangeFields(['first','second','later','final'])}
@@ -137,11 +137,11 @@ function settingsSheet(){
 
 }
 async function saveSettings(){
-  const settings={timezone:$('timezone').value.trim(),bedtime:$('defaultBed').value,...enteredNapCounts()};
+  const settings={...S.settings,timezone:$('timezone').value.trim(),bedtime:$('defaultBed').value,...enteredNapCounts()};
   for(const key of Object.keys(durationLabels))settings[key]=Object.fromEntries(['min','ideal','max'].map(x=>[x,Number($(key+'_'+x).value)]));
   await act('settings',{settings,base:window.settingsBase});
 }
-function theme(){const t=document.documentElement.dataset.theme==='dark'?'light':'dark';document.documentElement.dataset.theme=t;try{localStorage.setItem('ww_appearance',t);}catch{}}
+function theme(){const t=document.documentElement.dataset.theme==='dark'?'light':'dark';document.documentElement.dataset.theme=t;try{localStorage.setItem('ww_appearance',t);}catch{}request('appearance',{theme:t}).catch(e=>toast(e.message));}
 function probeSheet(){openSheet('Two-Phone Check',`<p>Use a different label on each phone. Test records do not affect naps.</p><div class="form-grid">${field('This phone label','probeLabel','text','Phone A')}</div><div class="sheet-actions"><button onclick="probeRefresh()">Read Test Records</button><button class="save" onclick="probeWrite()">Write Test Record</button></div><div id="probeResults">${probeRows()}</div><p>Both labels must appear on both phones after reading again. A local save alone does not prove sharing.</p>`);}
 function probeRows(){return (S.probes||[]).map(p=>`<div class="probe-row"><strong>${esc(p.label)}</strong><br>${esc(p.at)}<br>Code: ${esc(p.code)}</div>`).join('')||'<p>No test records read yet.</p>';}
 async function probeRefresh(){await act('load',{date:S.date},false);$('probeResults').innerHTML=probeRows();}
