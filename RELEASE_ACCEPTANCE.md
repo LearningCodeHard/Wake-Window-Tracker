@@ -1,3 +1,9 @@
+# 2.2.0 · December 17, 2026
+
+Approved promotion of TEST 15 to production 9. Appearance, profile choices, Undo and Quick View passed on iPhone. Quick View after edits passed in simulated folder mode. Persistent device check pending.
+
+SHA-256 `ff5b99a1b24fbf0686be62bb720c855e270a129aff8d19e5bea48c3d4de7d0a0`
+
 # 2.1.8 production hotfix
 
 Cameron authorized promotion of TEST sequence 14 to production sequence 8 for on-device testing. The save recovery build passed 231 automated checks. The intermittent launch alert remains under investigation.
