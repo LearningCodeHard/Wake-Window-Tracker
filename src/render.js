@@ -132,7 +132,20 @@ async function refreshFromMore(){await act('load',{date:S.date});}
 function undoSheet(){
   if(S.undo)confirmRemoval('Undo '+S.undo.label+'?', 'Restore the previous value for '+S.date+'? This affects shared data in folder mode.', 'undo',{date:S.date,id:S.undo.id},'Undo');
 }
-function moreSheet(){openSheet('More',`<div class="nap-menu"><button onclick="refreshFromMore()">Refresh Shared Day</button><button onclick="settingsSheet()">Planner Settings</button>${S.undo?'<button onclick="undoSheet()">Undo '+esc(S.undo.label)+'</button>':''}<button onclick="updatesSheet()">Updates</button></div>`);}
+async function historySheet(){
+  const r=await act('history',{},false);
+  if(!r)return;
+  const h=r.history;
+  const metrics=h.rows.map(x=>'<dt>'+esc(x.label)+' · '+x.n+' samples</dt><dd>'+dur(x.avg)+'</dd>').join('');
+  const tips=h.rows.filter(x=>x.suggested).map(x=>'<p>'+esc(x.label)+' · Preferred '+x.current+' → '+x.suggested+' min</p>').join('');
+  openSheet(h.sample?'Sleep History · Demo data':'Sleep History','<p>'+h.start+' – '+h.end+' · '+h.days+' days with recorded naps</p>'+
+    (h.days?'<dl class="settings-card rules">'+metrics+'</dl><p>Two naps logged on '+h.two+' days · Three on '+h.three+' days. Missing logs can affect counts.</p>':'<p>No prior naps available. '+(S.mode==='demo'?'Demo resets each launch. Use a separate TEST folder for history.':'Log completed naps to build history.')+'</p>')+
+    (h.skipped?'<p>'+h.skipped+' incomplete, conflicting or unreadable days excluded.</p>':'')+
+    '<h3>Suggested settings</h3>'+(tips||'<p>No change suggested.</p>')+
+    '<p>Based on at least 5 days per measure and a difference of 10 minutes or more. Suggestions stay within your ranges. No settings change automatically.</p>',
+    '<button onclick="closeSheet()">Done</button><button class="save" onclick="settingsSheet()">Planner Settings</button>');
+}
+function moreSheet(){openSheet('More',`<div class="nap-menu"><button onclick="refreshFromMore()">Refresh Shared Day</button><button onclick="settingsSheet()">Planner Settings</button>${S.undo?'<button onclick="undoSheet()">Undo '+esc(S.undo.label)+'</button>':''}<button onclick="historySheet()">Sleep History</button><button onclick="updatesSheet()">Updates</button></div>`);}
 function updatesSheet(){
   const info=S.release&&S.release.updateInfo;
   const controls=info?info.actions.map(a=>`<button onclick="applyUpdateControl(${esc(JSON.stringify(a.id))})"${a.enabled?'':' disabled'}>${esc(a.label)}</button>`).join(''):'';
@@ -313,6 +326,15 @@ function recalculate(){
   try{showOptions(WW.alternatives(S.day,S.settings,generatedAt,true),generatedAt,true);}
   catch(e){openSheet('Adjustment Needed',`<p>${esc(e.message)}</p>`);}
 }
+function transitionSummary(plans,compare){
+  if(!compare)return '';
+  const two=plans.find(p=>p.totalNaps===2),three=plans.find(p=>p.totalNaps===3);
+  if(!two||!three)return '';
+  return '<section class="settings-card"><h3>Two or three naps?</h3>'+[two,three].map(p=>{
+    const last=p.events[p.events.length-1];
+    return '<p><strong>'+p.totalNaps+' naps · '+fmt(p.bedtime)+'</strong><br>Final wake window '+dur(last.minutes)+' · '+bedtimeTradeoff(p)+'</p>';
+  }).join('')+'<p>Approving changes today only.</p></section>';
+}
 function showOptions(options,generatedAt,compare){
   const available=options.filter(p=>p.bedtime);
   openOptions={date:S.date,signature:WW.approval.signature(S),generatedAt,compare};
@@ -332,7 +354,7 @@ function showOptions(options,generatedAt,compare){
     `<section class="adjustment-detail"><p>If the recorded nap end is incorrect, edit it and review the new schedule.</p><div class="adjustment-actions">${adjustmentButton('Edit Recorded Nap',`napSheet(${S.day.naps.length-1})`)}</div></section>`:'';
   const preview=review?.saved?`<section class="change-preview"><h3>Change preview</h3><dl id="bedtimePreview" aria-live="polite">${bedtimePreview(review.saved.bedtime,available[0].bedtime)}</dl></section>`:'';
   openSheet(compare?'Schedule Alternatives':adjusting?'Adjustment Needed':'Review Schedule',
-    summary+(adjusting?'<h3 class="option-heading">Recommended adjustments</h3>':'')+
+    summary+transitionSummary(available,compare)+(adjusting?'<h3 class="option-heading">Recommended adjustments</h3>':'')+
     available.map((p,i)=>optionCard(p,p.optionLabel||`Option ${i+1}`,i)).join('')+preview+editNap+
     `<div class="toolbar"><button class="small-btn" onclick="recalculate()">${compare?'Recalculate':'View Alternatives'}</button><button class="small-btn" onclick="reloadSchedule()">Refresh Shared Day</button></div>
     ${canApprove?'':'<p>Refresh and review conflicting edits before approving.</p>'}`,

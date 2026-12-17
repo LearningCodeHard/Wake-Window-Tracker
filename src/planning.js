@@ -141,13 +141,26 @@ const WWPlanning = (() => {
       const diverse=(a,b)=>a.count!==b.count||Math.abs(a.bedtime-b.bedtime)>=15*minute||
         a.events.some((e,i)=>e.kind==='nap'&&Math.abs(e.minutes-b.events[i].minutes)>=15);
       // Include a different count when feasible, then the strongest distinct remaining option.
-      const differentCount=standard.find(p=>p.count!==best.count);
+      const differentCount=standard.find(p=>p.totalNaps===(best.totalNaps===2?3:2))||standard.find(p=>p.count!==best.count);
       if(differentCount)selected.push(differentCount);
       for(const p of variants.sort(rank)){
         if(selected.length===3)break;
         if(selected.every(q=>diverse(p,q)))selected.push(p);
       }
       selected.sort((a,b)=>a===best?-1:b===best?1:rank(a,b));
+    }
+    // Keep the top-ranked schedule and exact-time alternative. Reserve
+    // remaining slots for feasible two- and three-nap days.
+    if(compare){
+      for(const count of [2,3]){
+        const candidate=standard.find(p=>p.totalNaps===count);
+        if(!candidate||selected.some(p=>p.totalNaps===count))continue;
+        if(selected.length<3)selected.push(candidate);
+        else{
+          const i=selected.findIndex((p,i)=>i>0&&![2,3].includes(p.totalNaps)&&!p.optionLabel);
+          if(i>0)selected[i]=candidate;
+        }
+      }
     }
     return selected.map(p=>({...p,message:(p.deviation
       ?`The closest bedtime for this option is ${Math.abs(p.deviation)} minutes ${p.deviation>0?'later':'earlier'} than target.`

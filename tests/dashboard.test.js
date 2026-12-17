@@ -379,3 +379,10 @@ test('Only Standard and Long remain available in settings and new pins',()=>{
  s.run('S.undo={id:"a",label:"nap edit"};moreSheet()');
  assert.match(s.nodes.get('modalBody').innerHTML,/Undo nap edit/);
 });
+
+test('Transition comparison includes bedtime and final wake window for both counts',()=>{
+ const s=screen();
+ const html=s.run("transitionSummary(WW.alternatives(S.day,S.settings,clock(),true),true)");
+ assert.match(html,/2 naps.*Final wake window.*3 naps.*Final wake window/);
+ assert.equal(s.run("transitionSummary(WW.alternatives(S.day,{...S.settings,napMax:2,napTarget:2},clock(),true),true)"),'');
+});

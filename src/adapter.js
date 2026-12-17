@@ -4,7 +4,8 @@ async function runWakeWindow(runtime={}) {
   const BOOKMARK=testChannel?'WakeWindowTestShared':'WakeWindowShared';
   const input=Object.prototype.hasOwnProperty.call(runtime,'input')?runtime.input:args.shortcutParameter;
   const demo=(testChannel&&runtime.mode!=='folder')||(typeof input==='string' && input.trim().toUpperCase()==='DEMO');
-  const quick=typeof input==='string'&&input.trim().toUpperCase()==='QUICK';
+  const widget=typeof config!=='undefined'&&config.runsInWidget;
+  const quick=widget||typeof input==='string'&&input.trim().toUpperCase()==='QUICK';
   const themeKey='ww_theme_'+(runtime.channel||'manual');
   let undo=null;
   const fingerprint=rows=>JSON.stringify(rows.map(r=>r.id).sort());
@@ -94,6 +95,7 @@ async function runWakeWindow(runtime={}) {
   async function process(cmd){
     commandSaveConfirmed=false;
     const d=cmd.data||{};let message='';const action=cmd.action;
+    if(action==='history')return {history:await history()};
     if(action==='appearance'){
       if(!['light','dark'].includes(d.theme))throw Error('Invalid appearance.');
       Keychain.set(themeKey,d.theme);
@@ -218,6 +220,86 @@ async function runWakeWindow(runtime={}) {
     }else throw Error('Unknown dashboard action.');
     return {snapshot:await load(selectedDate),message};
   }
+  async function history(){
+    const s=snapshot.settings,today=WW.parts(now(),s.timezone).date;
+    const prior=i=>new Date(Date.parse(today+'T12:00:00Z')-86400000*i).toISOString().slice(0,10);
+    const h={start:prior(14),end:prior(1),days:0,two:0,three:0,skipped:0,rows:[]};
+    h.sample=demo;
+    const folder=demo?null:path(root,'events'),files=demo?[]:list(folder);
+    const labels={nap:'Nap length',first:'First wake before 7 AM',second:'Second window or late start',later:'Later wake windows'};
+    const stats={};
+    for(let i=1;i<=14;i++){
+      const day=prior(i),rows=[];
+      try{
+        if(demo&&i<=7){
+          const at=time=>WW.wall(day,time,s.timezone);
+          rows.push(record('morning:'+day,at('07:00'),null));
+          const times=[['09:25','10:25'],['12:50','13:50'],['16:10','17:10']];
+          times.slice(0,i<=4?2:3).forEach(([start,end],j)=>rows.push(record('nap:'+day+':'+j,{start:at(start),end:at(end)},null)));
+        }
+        for(const f of files.filter(n=>n.startsWith(day+'__')&&n.endsWith('.json'))){
+          const r=await readFile(path(folder,f));
+          if(r.entity.startsWith('nap:')||r.entity==='morning:'+day)rows.push(r);
+        }
+        if(!rows.length)continue;
+        const {latest,conflicts}=WW.reduce(rows);
+        const naps=[],seen=new Set();
+        for(const r of Object.values(latest)){
+          if(r.deleted||!r.entity.startsWith('nap:'))continue;
+          const n=r.value,id=n.start+'|'+n.end;
+          if(!seen.has(id))naps.push(n);
+          seen.add(id);
+        }
+        if(!naps.length)continue;
+        if(conflicts.length||naps.some(n=>!n.end)){h.skipped++;continue;}
+        const wake=latest['morning:'+day],morning=wake&&!wake.deleted?wake.value:null;
+        const ordered=WW.validateDay({date:day,morning,naps},s,now());
+        const late=morning&&WW.parts(morning,s.timezone).time>='07:00';
+        h.days++;
+        if(naps.length===2)h.two++;
+        if(naps.length===3)h.three++;
+        function add(key,minutes){
+          const a=stats[key]||(stats[key]={sum:0,n:0,days:new Set()});
+          a.sum+=minutes;a.n++;a.days.add(day);
+        }
+        ordered.forEach((n,j)=>{
+          add('nap',(Date.parse(n.end)-Date.parse(n.start))/60000);
+          const prev=j?ordered[j-1].end:morning;
+          if(prev)add(j>1?'later':j||late?'second':'first',(Date.parse(n.start)-Date.parse(prev))/60000);
+        });
+      }catch(e){h.skipped++;}
+    }
+    for(const [key,label] of Object.entries(labels)){
+      const a=stats[key];if(!a)continue;
+      const avg=Math.round(a.sum/a.n),range=s[key],current=range.ideal;
+      const target=Math.max(range.min,Math.min(range.max,Math.round(avg/5)*5));
+      const suggested=a.days.size>=5&&Math.abs(avg-current)>=10&&target!==current?target:null;
+      h.rows.push({label,n:a.n,avg,current,suggested});
+    }
+    return h;
+  }
+  function output(text){
+    if(!widget){Script.setShortcutOutput(text);return;}
+    const w=new ListWidget();
+    w.backgroundColor=new Color('#202A28');
+    w.setPadding(12,14,12,14);
+    const line=(value,size,color)=>{
+      const t=w.addText(value);t.font=Font.semiboldSystemFont(size);
+      t.textColor=new Color(color);t.lineLimit=1;t.minimumScaleFactor=0.65;
+    };
+    const parts=text.split('\n'),small=config.widgetFamily==='small';
+    const state=parts.find(x=>x==='Approved'||x==='Suggested');
+    const next=!state&&parts.some(x=>x.startsWith('Review needed'))?'Open planner to review':parts.find(x=>x.startsWith('Sleeping'))||(!state?parts[parts.length-1]:parts.find(x=>/^Nap [0-9]/.test(x))||parts[parts.length-1]);
+    const bed=parts.find(x=>x.startsWith('Bedtime'));
+    line((testChannel?(demo?'TEST · Demo':'TEST'):'Graham')+'  ·  '+(state||'Review'),12,'#B7D8C5');
+    w.addSpacer();
+    line(next.replace('Sleeping · Expected wake','Wake ~').replace('Planner unavailable · ','').replace(small?/ – .*$/:/$/,'') ,small?15:19,'#FAF6ED');
+    if(bed&&bed!==next){w.addSpacer(5);line(bed,14,'#E9D5AD');}
+    w.addSpacer();
+    line('As of '+new Date().toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'}),11,'#B7C6C1');
+    w.refreshAfterDate=new Date(Date.now()+900000);
+    Script.setWidget(w);
+  }
   function quickView(v){
     const t=now(),zone=v.settings.timezone;
     const fmt=x=>new Intl.DateTimeFormat('en-US',{timeZone:zone,hour:'numeric',minute:'2-digit'}).format(new Date(x));
@@ -258,10 +340,10 @@ async function runWakeWindow(runtime={}) {
     const latest=WW.reduce(configs).latest.settings;const s=latest?latest.value:WW.copy(WW.defaults);date=WW.parts(now(),s.timezone).date;
   }
   await load(date);
-  if(quick){Script.setShortcutOutput(quickView(snapshot));return;}
+  if(quick){output(quickView(snapshot));return;}
   }catch(error){
     if(!quick)throw error;
-    Script.setShortcutOutput('Planner unavailable · '+error.message);return;
+    output('Planner unavailable · '+error.message);return;
   }
   let imported=null;
   if(!demo && input!=null && String(input).trim() && String(input).trim().toUpperCase()!=='OPEN'){

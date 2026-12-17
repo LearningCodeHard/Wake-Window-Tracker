@@ -9,7 +9,7 @@ function toast(t){$('toast').textContent=t;$('toast').style.display='block';setT
 let stoppedReason='',needsRefresh=false;
 function request(action,data={}){
   if(stoppedReason)return Promise.reject(Error(stoppedReason));
-  if(needsRefresh&&action!=='load')return Promise.reject(Error('Refresh Shared Day to check the last save first.'));
+  if(needsRefresh&&action!=='load'&&action!=='history')return Promise.reject(Error('Refresh Shared Day to check the last save first.'));
   return new Promise((resolve,reject)=>{
     const id=++seq;
     const timer=setTimeout(()=>{
@@ -40,7 +40,7 @@ window.receive=function(r){
     p.reject(error);
   }
 };
-async function act(action,data={},close=true){document.body.classList.add('native-busy');lastOperation=action==='load'?'Reading shared files on this phone…':'Saving on this phone…';$('operationState').textContent=lastOperation;try{const r=await request(action,data);lastOperation=action==='load'?'Read completed.':r.saveConfirmed?'Save confirmed on this phone.':'No new write was needed.';if(close)closeSheet();if(r.message)toast(r.message);return r;}catch(e){lastOperation=(e.saveConfirmed?'':'Not confirmed: ')+e.message+' Refresh before retrying a save.';$('modalError').textContent=e.message;toast(e.message);return null;}finally{document.body.classList.remove('native-busy');$('operationState').textContent=lastOperation;}}
+async function act(action,data={},close=true){document.body.classList.add('native-busy');lastOperation=['load','history'].includes(action)?'Reading shared files on this phone…':'Saving on this phone…';$('operationState').textContent=lastOperation;try{const r=await request(action,data);lastOperation=['load','history'].includes(action)?'Read completed.':r.saveConfirmed?'Save confirmed on this phone.':'No new write was needed.';if(close)closeSheet();if(r.message)toast(r.message);return r;}catch(e){lastOperation=(e.saveConfirmed?'':'Not confirmed: ')+e.message+' Refresh before retrying a save.';$('modalError').textContent=e.message;toast(e.message);return null;}finally{document.body.classList.remove('native-busy');$('operationState').textContent=lastOperation;}}
 function connectionStopped(message){stoppedReason=message;window.__queue=[];lastOperation=message+' A pending save may have succeeded; reopen and check before repeating it.';$('operationState').textContent=lastOperation;for(const id of Object.keys(pending)){clearTimeout(pending[id].timer);pending[id].reject(Error(lastOperation));delete pending[id];}document.body.classList.remove('native-busy');toast(lastOperation);}
 function openSheet(title,body,actions=''){lastFocus=document.activeElement;$('modalTitle').textContent=title;$('modalBody').innerHTML=body;$('modalActions').innerHTML=actions;$('modalActions').hidden=!actions;$('modalError').textContent='';$('backdrop').classList.add('open');$('modal').classList.add('open');document.body.classList.add('sheet-open');$('modalScroll').scrollTop=0;}
 function closeSheet(){window.pendingDeletion=null;$('backdrop').classList.remove('open');$('modal').classList.remove('open');document.body.classList.remove('sheet-open');if(lastFocus)lastFocus.focus();}

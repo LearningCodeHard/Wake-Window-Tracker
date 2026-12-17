@@ -498,13 +498,26 @@ const WWPlanning = (() => {
       const diverse=(a,b)=>a.count!==b.count||Math.abs(a.bedtime-b.bedtime)>=15*minute||
         a.events.some((e,i)=>e.kind==='nap'&&Math.abs(e.minutes-b.events[i].minutes)>=15);
       // Include a different count when feasible, then the strongest distinct remaining option.
-      const differentCount=standard.find(p=>p.count!==best.count);
+      const differentCount=standard.find(p=>p.totalNaps===(best.totalNaps===2?3:2))||standard.find(p=>p.count!==best.count);
       if(differentCount)selected.push(differentCount);
       for(const p of variants.sort(rank)){
         if(selected.length===3)break;
         if(selected.every(q=>diverse(p,q)))selected.push(p);
       }
       selected.sort((a,b)=>a===best?-1:b===best?1:rank(a,b));
+    }
+    // Keep the top-ranked schedule and exact-time alternative. Reserve
+    // remaining slots for feasible two- and three-nap days.
+    if(compare){
+      for(const count of [2,3]){
+        const candidate=standard.find(p=>p.totalNaps===count);
+        if(!candidate||selected.some(p=>p.totalNaps===count))continue;
+        if(selected.length<3)selected.push(candidate);
+        else{
+          const i=selected.findIndex((p,i)=>i>0&&![2,3].includes(p.totalNaps)&&!p.optionLabel);
+          if(i>0)selected[i]=candidate;
+        }
+      }
     }
     return selected.map(p=>({...p,message:(p.deviation
       ?`The closest bedtime for this option is ${Math.abs(p.deviation)} minutes ${p.deviation>0?'later':'earlier'} than target.`
@@ -601,7 +614,7 @@ function toast(t){$('toast').textContent=t;$('toast').style.display='block';setT
 let stoppedReason='',needsRefresh=false;
 function request(action,data={}){
   if(stoppedReason)return Promise.reject(Error(stoppedReason));
-  if(needsRefresh&&action!=='load')return Promise.reject(Error('Refresh Shared Day to check the last save first.'));
+  if(needsRefresh&&action!=='load'&&action!=='history')return Promise.reject(Error('Refresh Shared Day to check the last save first.'));
   return new Promise((resolve,reject)=>{
     const id=++seq;
     const timer=setTimeout(()=>{
@@ -632,7 +645,7 @@ window.receive=function(r){
     p.reject(error);
   }
 };
-async function act(action,data={},close=true){document.body.classList.add('native-busy');lastOperation=action==='load'?'Reading shared files on this phone…':'Saving on this phone…';$('operationState').textContent=lastOperation;try{const r=await request(action,data);lastOperation=action==='load'?'Read completed.':r.saveConfirmed?'Save confirmed on this phone.':'No new write was needed.';if(close)closeSheet();if(r.message)toast(r.message);return r;}catch(e){lastOperation=(e.saveConfirmed?'':'Not confirmed: ')+e.message+' Refresh before retrying a save.';$('modalError').textContent=e.message;toast(e.message);return null;}finally{document.body.classList.remove('native-busy');$('operationState').textContent=lastOperation;}}
+async function act(action,data={},close=true){document.body.classList.add('native-busy');lastOperation=['load','history'].includes(action)?'Reading shared files on this phone…':'Saving on this phone…';$('operationState').textContent=lastOperation;try{const r=await request(action,data);lastOperation=['load','history'].includes(action)?'Read completed.':r.saveConfirmed?'Save confirmed on this phone.':'No new write was needed.';if(close)closeSheet();if(r.message)toast(r.message);return r;}catch(e){lastOperation=(e.saveConfirmed?'':'Not confirmed: ')+e.message+' Refresh before retrying a save.';$('modalError').textContent=e.message;toast(e.message);return null;}finally{document.body.classList.remove('native-busy');$('operationState').textContent=lastOperation;}}
 function connectionStopped(message){stoppedReason=message;window.__queue=[];lastOperation=message+' A pending save may have succeeded; reopen and check before repeating it.';$('operationState').textContent=lastOperation;for(const id of Object.keys(pending)){clearTimeout(pending[id].timer);pending[id].reject(Error(lastOperation));delete pending[id];}document.body.classList.remove('native-busy');toast(lastOperation);}
 function openSheet(title,body,actions=''){lastFocus=document.activeElement;$('modalTitle').textContent=title;$('modalBody').innerHTML=body;$('modalActions').innerHTML=actions;$('modalActions').hidden=!actions;$('modalError').textContent='';$('backdrop').classList.add('open');$('modal').classList.add('open');document.body.classList.add('sheet-open');$('modalScroll').scrollTop=0;}
 function closeSheet(){window.pendingDeletion=null;$('backdrop').classList.remove('open');$('modal').classList.remove('open');document.body.classList.remove('sheet-open');if(lastFocus)lastFocus.focus();}
@@ -874,7 +887,20 @@ async function refreshFromMore(){await act('load',{date:S.date});}
 function undoSheet(){
   if(S.undo)confirmRemoval('Undo '+S.undo.label+'?', 'Restore the previous value for '+S.date+'? This affects shared data in folder mode.', 'undo',{date:S.date,id:S.undo.id},'Undo');
 }
-function moreSheet(){openSheet('More',`<div class="nap-menu"><button onclick="refreshFromMore()">Refresh Shared Day</button><button onclick="settingsSheet()">Planner Settings</button>${S.undo?'<button onclick="undoSheet()">Undo '+esc(S.undo.label)+'</button>':''}<button onclick="updatesSheet()">Updates</button></div>`);}
+async function historySheet(){
+  const r=await act('history',{},false);
+  if(!r)return;
+  const h=r.history;
+  const metrics=h.rows.map(x=>'<dt>'+esc(x.label)+' · '+x.n+' samples</dt><dd>'+dur(x.avg)+'</dd>').join('');
+  const tips=h.rows.filter(x=>x.suggested).map(x=>'<p>'+esc(x.label)+' · Preferred '+x.current+' → '+x.suggested+' min</p>').join('');
+  openSheet(h.sample?'Sleep History · Demo data':'Sleep History','<p>'+h.start+' – '+h.end+' · '+h.days+' days with recorded naps</p>'+
+    (h.days?'<dl class="settings-card rules">'+metrics+'</dl><p>Two naps logged on '+h.two+' days · Three on '+h.three+' days. Missing logs can affect counts.</p>':'<p>No prior naps available. '+(S.mode==='demo'?'Demo resets each launch. Use a separate TEST folder for history.':'Log completed naps to build history.')+'</p>')+
+    (h.skipped?'<p>'+h.skipped+' incomplete, conflicting or unreadable days excluded.</p>':'')+
+    '<h3>Suggested settings</h3>'+(tips||'<p>No change suggested.</p>')+
+    '<p>Based on at least 5 days per measure and a difference of 10 minutes or more. Suggestions stay within your ranges. No settings change automatically.</p>',
+    '<button onclick="closeSheet()">Done</button><button class="save" onclick="settingsSheet()">Planner Settings</button>');
+}
+function moreSheet(){openSheet('More',`<div class="nap-menu"><button onclick="refreshFromMore()">Refresh Shared Day</button><button onclick="settingsSheet()">Planner Settings</button>${S.undo?'<button onclick="undoSheet()">Undo '+esc(S.undo.label)+'</button>':''}<button onclick="historySheet()">Sleep History</button><button onclick="updatesSheet()">Updates</button></div>`);}
 function updatesSheet(){
   const info=S.release&&S.release.updateInfo;
   const controls=info?info.actions.map(a=>`<button onclick="applyUpdateControl(${esc(JSON.stringify(a.id))})"${a.enabled?'':' disabled'}>${esc(a.label)}</button>`).join(''):'';
@@ -1055,6 +1081,15 @@ function recalculate(){
   try{showOptions(WW.alternatives(S.day,S.settings,generatedAt,true),generatedAt,true);}
   catch(e){openSheet('Adjustment Needed',`<p>${esc(e.message)}</p>`);}
 }
+function transitionSummary(plans,compare){
+  if(!compare)return '';
+  const two=plans.find(p=>p.totalNaps===2),three=plans.find(p=>p.totalNaps===3);
+  if(!two||!three)return '';
+  return '<section class="settings-card"><h3>Two or three naps?</h3>'+[two,three].map(p=>{
+    const last=p.events[p.events.length-1];
+    return '<p><strong>'+p.totalNaps+' naps · '+fmt(p.bedtime)+'</strong><br>Final wake window '+dur(last.minutes)+' · '+bedtimeTradeoff(p)+'</p>';
+  }).join('')+'<p>Approving changes today only.</p></section>';
+}
 function showOptions(options,generatedAt,compare){
   const available=options.filter(p=>p.bedtime);
   openOptions={date:S.date,signature:WW.approval.signature(S),generatedAt,compare};
@@ -1074,7 +1109,7 @@ function showOptions(options,generatedAt,compare){
     `<section class="adjustment-detail"><p>If the recorded nap end is incorrect, edit it and review the new schedule.</p><div class="adjustment-actions">${adjustmentButton('Edit Recorded Nap',`napSheet(${S.day.naps.length-1})`)}</div></section>`:'';
   const preview=review?.saved?`<section class="change-preview"><h3>Change preview</h3><dl id="bedtimePreview" aria-live="polite">${bedtimePreview(review.saved.bedtime,available[0].bedtime)}</dl></section>`:'';
   openSheet(compare?'Schedule Alternatives':adjusting?'Adjustment Needed':'Review Schedule',
-    summary+(adjusting?'<h3 class="option-heading">Recommended adjustments</h3>':'')+
+    summary+transitionSummary(available,compare)+(adjusting?'<h3 class="option-heading">Recommended adjustments</h3>':'')+
     available.map((p,i)=>optionCard(p,p.optionLabel||`Option ${i+1}`,i)).join('')+preview+editNap+
     `<div class="toolbar"><button class="small-btn" onclick="recalculate()">${compare?'Recalculate':'View Alternatives'}</button><button class="small-btn" onclick="reloadSchedule()">Refresh Shared Day</button></div>
     ${canApprove?'':'<p>Refresh and review conflicting edits before approving.</p>'}`,

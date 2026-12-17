@@ -32,8 +32,10 @@ async function run(store,commands=[],input='OPEN',runtime=null){
  if(store.bookmarks){manager.bookmarkExists=n=>Object.prototype.hasOwnProperty.call(store.bookmarks,n);manager.bookmarkedPath=n=>store.bookmarks[n];}
  let code=source;
  if(runtime){const m=JSON.parse(fs.readFileSync(require('node:path').join(__dirname,'../channels/'+runtime.channel+'.json'),'utf8'));code=fs.readFileSync(require('node:path').join(__dirname,'../'+m.path),'utf8')+'\nawait module.exports.run(runtime);';}
- const fn=new AsyncFunction('args','FileManager','UUID','Keychain','WebView','Script','Alert','Date','module','runtime',code);
- await fn({shortcutParameter:input},{iCloud:()=>manager},{string:()=>String(++store.serial).padStart(8,'0')},{contains:k=>store.keys?.has(k)||k==='ww_device_v1',get:k=>store.keys?.get(k)||'test-device',set:(k,v)=>(store.keys??=new Map()).set(k,v)},WebView,{setShortcutOutput:v=>store.output=v,complete:()=>{assert.ok(dismissed,'script must stay alive until dashboard dismissal');finished=true;}},Alert,FixedDate,{exports:{}},runtime);
+ const fn=new AsyncFunction('args','FileManager','UUID','Keychain','WebView','Script','Alert','Date','module','runtime','config','ListWidget','Color','Font',code);
+ await fn({shortcutParameter:input},{iCloud:()=>manager},{string:()=>String(++store.serial).padStart(8,'0')},{contains:k=>store.keys?.has(k)||k==='ww_device_v1',get:k=>store.keys?.get(k)||'test-device',set:(k,v)=>(store.keys??=new Map()).set(k,v)},WebView,{setWidget:w=>store.widget=w,setShortcutOutput:v=>store.output=v,complete:()=>{assert.ok(dismissed,'script must stay alive until dashboard dismissal');finished=true;}},Alert,FixedDate,{exports:{}},runtime,store.config,
+   class {constructor(){this.lines=[];}setPadding(){}addSpacer(){}addText(t){this.lines.push(t);return {};}},
+   class {},{semiboldSystemFont:n=>n});
  return {snap,responses,alerts,finished,presented,dismissed};
 }
 const command=(id,action,data)=>({id,action,data});
@@ -343,4 +345,36 @@ test('Quick view reads an approved plan from the separate folder without modifyi
  await run(store,[],'QUICK',{...runtime,input:'QUICK'});
  assert.match(store.output,/Approved[\s\S]*Nap 1[\s\S]*Bedtime/);
  assert.deepEqual([...store.files],previous);
+});
+
+const v23={...v22,version:'2.3.0'};
+test('Sample history is isolated and uses seven synthetic days',async()=>{
+ const store=shared(),r=await run(store,[command(1,'history',{})],'OPEN',v23);
+ const h=r.responses[0].history;
+ assert.equal(h.sample,true);assert.equal(h.two,4);assert.equal(h.three,3);
+ assert.equal(h.rows[0].avg,60);assert.equal(h.rows[0].suggested,60);
+ assert.equal(store.files.size,0);assert.equal(r.snap.settings.nap.ideal,75);
+});
+test('History respects corrections, deletes, date range, active naps and evidence threshold',async()=>{
+ const store=testStorage();store.dirs.add('/testing/events');
+ function put(day,id,end,base=null,deleted=false){
+   const value={start:day+'T14:00:00Z',end:end?day+'T'+end+':00Z':null};
+   store.files.set('/testing/events/'+day+'__'+id+'.json',JSON.stringify({schema:1,id,entity:'nap:'+day+':a',base,deleted,value,at:new Date(fixed).toISOString()}));
+ }
+ put('2026-09-20','old','16:00');
+ put('2026-09-21','first','16:00');put('2026-09-21','fix','15:00','first');
+ put('2026-09-30','removed','16:00');put('2026-09-30','deleted',null,'removed',true);
+ put('2026-09-29','active',null);
+ for(let i=1;i<4;i++)put('2026-10-0'+i,'n'+i,'15:00');
+ const read=async()=> (await run(store,[command(1,'history',{})],'OPEN',{...v23,mode:'folder'})).responses[0].history;
+ const h=await read();assert.equal(h.days,4);assert.equal(h.skipped,1);assert.equal(h.rows[0].avg,60);assert.equal(h.rows[0].suggested,null);
+ put('2026-10-04','last','15:00');const h2=await read();assert.equal(h2.rows[0].suggested,60);
+});
+test('Widget renders next nap and bedtime without presenting or saving',async()=>{
+ for(const widgetFamily of ['small','medium']){
+  const store=shared();store.config={runsInWidget:true,widgetFamily};
+  const r=await run(store,[],'OPEN',v23);
+  assert.equal(r.presented,false);assert.equal(store.files.size,0);
+  assert.match(store.widget.lines.join(' '),/TEST · Demo.*Nap 2.*2:00 PM.*Bedtime.*8:00 PM/);
+ }
 });
