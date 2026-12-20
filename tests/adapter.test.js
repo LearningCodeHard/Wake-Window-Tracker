@@ -32,10 +32,10 @@ async function run(store,commands=[],input='OPEN',runtime=null){
  if(store.bookmarks){manager.bookmarkExists=n=>Object.prototype.hasOwnProperty.call(store.bookmarks,n);manager.bookmarkedPath=n=>store.bookmarks[n];}
  let code=source;
  if(runtime){const m=JSON.parse(fs.readFileSync(require('node:path').join(__dirname,'../channels/'+runtime.channel+'.json'),'utf8'));code=fs.readFileSync(require('node:path').join(__dirname,'../'+m.path),'utf8')+'\nawait module.exports.run(runtime);';}
- const fn=new AsyncFunction('args','FileManager','UUID','Keychain','WebView','Script','Alert','Date','module','runtime','config','ListWidget','Color','Font',code);
+ const fn=new AsyncFunction('args','FileManager','UUID','Keychain','WebView','Script','Alert','Date','module','runtime','config','ListWidget','Color','Font','URLScheme',code);
  await fn({shortcutParameter:input},{iCloud:()=>manager},{string:()=>String(++store.serial).padStart(8,'0')},{contains:k=>store.keys?.has(k)||k==='ww_device_v1',get:k=>store.keys?.get(k)||'test-device',set:(k,v)=>(store.keys??=new Map()).set(k,v)},WebView,{setWidget:w=>store.widget=w,setShortcutOutput:v=>store.output=v,complete:()=>{assert.ok(dismissed,'script must stay alive until dashboard dismissal');finished=true;}},Alert,FixedDate,{exports:{}},runtime,store.config,
-   class {constructor(){this.lines=[];}setPadding(){}addSpacer(){}addText(t){this.lines.push(t);return {};}},
-   class {},{semiboldSystemFont:n=>n});
+   class {constructor(){this.lines=[];}setPadding(){}addSpacer(){}addStack(){return this;}centerAlignContent(){}addText(t){this.lines.push(t);return {};}},
+   class {constructor(hex){this.hex=hex;}},{semiboldSystemFont:n=>n},{forRunningScript:()=>'scriptable:///run/test'});
  return {snap,responses,alerts,finished,presented,dismissed};
 }
 const command=(id,action,data)=>({id,action,data});
@@ -370,11 +370,65 @@ test('History respects corrections, deletes, date range, active naps and evidenc
  const h=await read();assert.equal(h.days,4);assert.equal(h.skipped,1);assert.equal(h.rows[0].avg,60);assert.equal(h.rows[0].suggested,null);
  put('2026-10-04','last','15:00');const h2=await read();assert.equal(h2.rows[0].suggested,60);
 });
-test('Widget renders next nap and bedtime without presenting or saving',async()=>{
- for(const widgetFamily of ['small','medium']){
-  const store=shared();store.config={runsInWidget:true,widgetFamily};
-  const r=await run(store,[],'OPEN',v23);
-  assert.equal(r.presented,false);assert.equal(store.files.size,0);
-  assert.match(store.widget.lines.join(' '),/TEST · Demo.*Nap 2.*2:00 PM.*Bedtime.*8:00 PM/);
- }
+const widgetRuntime={...v23,version:'2.4.0'};
+async function renderWidget(store,size,runtime=widgetRuntime){
+  store.config={runsInWidget:true,widgetFamily:size};
+  const files=[...store.files];
+  const result=await run(store,[],'OPEN',runtime);
+  assert.equal(result.presented,false);
+  assert.deepEqual([...store.files],files);
+  assert.equal(store.widget.url,'scriptable:///run/test');
+  return store.widget.lines.join(' ').replace(/ +/g,' ');
+}
+test('Widget size controls schedule detail and reads the selected theme',async()=>{
+  const store=shared();
+  await run(store,[command(1,'appearance',{theme:'light'})],'OPEN',widgetRuntime);
+  const small=await renderWidget(store,'small');
+  assert.equal(store.widget.backgroundColor.hex,'#DED8CD');
+  assert.match(small,/Demo · Suggested Next · Nap 2 2:00–3:00 PM Nap 3 5:00–6:00 PM/);
+  assert.doesNotMatch(small,/Bedtime|Recorded/);
+  const medium=await renderWidget(store,'medium');
+  assert.match(medium,/Suggested.*Nap 2.*Nap 3.*Bedtime 8:00 PM Updated/);
+  assert.doesNotMatch(medium,/Recorded/);
+  const large=await renderWidget(store,'large');
+  assert.match(large,/Nap 1 · Recorded.*Nap 2.*awake.*Nap 3.*Bedtime/);
+});
+const folderWidget={...widgetRuntime,mode:'folder'};
+test('An active nap shows expected wake first and expires explicitly',async()=>{
+  for(const expectedEnd of ['12:45','11:45']){
+    const store=testStorage();
+    store.dirs.add('/testing/events');
+    const date='2026-10-05';
+    const value={start:W.wall(date,'11:00',W.defaults.timezone),end:null,expectedEnd:W.wall(date,expectedEnd,W.defaults.timezone)};
+    store.files.set('/testing/events/'+date+'__active.json',JSON.stringify({schema:1,id:'a',entity:'nap:'+date+':a',at:new Date(fixed).toISOString(),value}));
+    const text=await renderWidget(store,'small',folderWidget);
+    if(expectedEnd==='12:45')assert.match(text,/Expected wake 12:45 PM.*Nap 2/);
+    else assert.match(text,/Wake time needs updating/);
+  }
+});
+test('Approved schedule, appointments and morning wake are shown on large',async()=>{
+  const store=testStorage();
+  await run(store,[command(1,'morning',{time:'09:45'}),command(2,'awakePeriod',{start:'12:00',end:'12:10',label:'Travel'}),s=>approve(s,3)],'OPEN',folderWidget);
+  const text=await renderWidget(store,'large',folderWidget);
+  assert.match(text,/Approved.*Morning wake.*Travel.*Nap 1.*Bedtime/);
+  assert.equal(store.widget.backgroundColor.hex,'#192125');
+});
+test('No recorded wake prompts for input instead of claiming the day is complete',async()=>{
+  assert.match(await renderWidget(testStorage(),'small',folderWidget),/Add morning wake/);
+});
+test('Large widget keeps the next naps and bedtime when appointments fill the day',async()=>{
+  const store=testStorage();
+  const commands=[command(1,'morning',{time:'09:45'})];
+  for(let i=0;i<10;i++){
+    commands.push(s=>command(2+i,'awakePeriod',{label:'Visit '+i,start:'10:'+String(i*5).padStart(2,'0'),end:'10:'+String(i*5+4).padStart(2,'0'),base:s.revisions.planning}));
+  }
+  const r=await run(store,commands,'OPEN',folderWidget);
+  assert.equal(r.snap.day.planning.awake.length,10);
+  const text=await renderWidget(store,'large',folderWidget);
+  assert.match(text,/Next · Nap 1.*more in planner.*Bedtime/);
+});
+test('After the last allowed nap small reports no more naps',async()=>{
+  const store=testStorage();
+  await run(store,[command(1,'nap',{start:'11:00',end:'12:00'}),command(2,'napCounts',{napTarget:1,napMax:1})],'OPEN',folderWidget);
+  assert.match(await renderWidget(store,'small',folderWidget),/No more naps today/);
 });

@@ -41,7 +41,7 @@ async function runWakeWindow(runtime={}) {
     snapshot=readDay(await readRecords(selectedDate),selectedDate);
     snapshot.probes=quick?[]:await readProbes();
     if(undo&&undo.date===selectedDate)snapshot.undo={id:undo.id,label:undo.label};
-    if(!quick&&Keychain.contains(themeKey)){
+    if((widget||!quick)&&Keychain.contains(themeKey)){
       const t=Keychain.get(themeKey);
       if(['light','dark'].includes(t))snapshot.appearance=t;
     }snapshot.imported=imported;
@@ -278,26 +278,141 @@ async function runWakeWindow(runtime={}) {
     }
     return h;
   }
-  function output(text){
-    if(!widget){Script.setShortcutOutput(text);return;}
+  function widgetSchedule(v){
+    const time=now();
+    const day=v.day;
+    const active=day.naps.find(n=>!n.end);
+    const overdue=active&&Date.parse(active.expectedEnd)<=time;
+    const model={status:'Adjustment needed',message:'Review schedule',upcoming:[],active,overdue};
+    if(overdue)return {...model,message:'Wake time needs updating'};
+    if(v.conflicts.length||v.approvalVersions.length)return {...model,message:'Review conflicting edits'};
+    if(!day.morning&&!day.naps.length)return {...model,status:'Start day',message:'Add morning wake'};
+    WW.validateDay(day,v.settings,time);
+    const saved=v.approved;
+    if(saved&&WW.approval.overdue(v,saved,time))return {...model,message:'Check overdue nap'};
+    if(saved&&WW.approval.changes(v,saved).length)return model;
+    const plan=saved?.plan||WW.alternatives(day,v.settings,time)[0];
+    if(!plan?.bedtime)return model;
+    const upcoming=plan.events.filter(e=>e.kind==='nap'&&e.ordinal>day.naps.length);
+    if(upcoming.some(e=>e.start<time))return {...model,message:'Check overdue nap'};
+    const status=saved?'Approved':plan.deviation?'Suggested · Adjust':'Suggested';
+    return {...model,status,upcoming,bedtime:plan.bedtime,message:''};
+  }
+
+  function showWidget(v){
     const w=new ListWidget();
-    w.backgroundColor=new Color('#202A28');
-    w.setPadding(12,14,12,14);
-    const line=(value,size,color)=>{
-      const t=w.addText(value);t.font=Font.semiboldSystemFont(size);
-      t.textColor=new Color(color);t.lineLimit=1;t.minimumScaleFactor=0.65;
-    };
-    const parts=text.split('\n'),small=config.widgetFamily==='small';
-    const state=parts.find(x=>x==='Approved'||x==='Suggested');
-    const next=!state&&parts.some(x=>x.startsWith('Review needed'))?'Open planner to review':parts.find(x=>x.startsWith('Sleeping'))||(!state?parts[parts.length-1]:parts.find(x=>/^Nap [0-9]/.test(x))||parts[parts.length-1]);
-    const bed=parts.find(x=>x.startsWith('Bedtime'));
-    line((testChannel?(demo?'TEST · Demo':'TEST'):'Graham')+'  ·  '+(state||'Review'),12,'#B7D8C5');
+    const small=config.widgetFamily==='small';
+    const large=['large','extraLarge'].includes(config.widgetFamily);
+    const light=v?.appearance==='light';
+    const colors=light
+      ? {bg:'#DED8CD',text:'#27313A',muted:'#445159',accent:'#355C52',bed:'#85501F',warn:'#773E37',panel:'#CBD8CF'}
+      : {bg:'#192125',text:'#E9EDEB',muted:'#B4BFBD',accent:'#A7C3B8',bed:'#F1BE84',warn:'#EBB8B0',panel:'#2A3936'};
+    w.backgroundColor=new Color(colors.bg);
+    w.url=URLScheme.forRunningScript();
+    const padding=small?10:14;
+    w.setPadding(padding,padding,padding,padding);
+    const fmt=new Intl.DateTimeFormat('en-US',{timeZone:v?.settings.timezone||WW.defaults.timezone,hour:'numeric',minute:'2-digit'});
+    const clock=value=>fmt.format(new Date(value)).replace(/\s+/g,' ');
+    function range(start,end){
+      let left=clock(start),right=clock(end);
+      if(small&&left.slice(-2)===right.slice(-2))left=left.slice(0,-3);
+      return left+'–'+right;
+    }
+    function label(parent,value,size,tone='text'){
+      const t=parent.addText(value);
+      t.font=Font.semiboldSystemFont(size);
+      t.textColor=new Color(colors[tone]);
+      t.lineLimit=1;
+      t.minimumScaleFactor=0.72;
+    }
+    function pair(title,value,size,tone='text',highlight=false){
+      const row=w.addStack();
+      row.centerAlignContent();
+      if(highlight){
+        row.backgroundColor=new Color(colors.panel);
+        row.cornerRadius=8;
+        row.setPadding(4,6,4,6);
+      }
+      label(row,title,size,tone);
+      row.addSpacer(4);
+      row.addSpacer();
+      label(row,value,size,tone);
+    }
+    const model=v?widgetSchedule(v):{status:'Unavailable',message:'Open planner to retry',upcoming:[]};
+    const title=testChannel?(demo?'TEST · Demo':'TEST'):'Graham';
+    const warning=model.message||model.status.includes('Adjust');
+    if(small)label(w,(testChannel?(demo?'Demo · ':'TEST · '):'')+model.status,11,warning?'warn':'accent');
+    else pair(title,model.status,13,warning?'warn':'accent');
+    const rows=[];
+    const {active,upcoming,bedtime,overdue}=model;
+    if(large&&v){
+      const d=v.day;
+      if(d.morning)rows.push({at:Date.parse(d.morning),title:'Morning wake',value:clock(d.morning),past:true});
+      d.naps.forEach((n,i)=>{
+        if(n.end)rows.push({at:Date.parse(n.start),wake:Date.parse(n.end),title:'Nap '+(i+1)+' · Recorded',value:range(n.start,n.end),past:true});
+      });
+      for(const a of d.planning.awake){
+        rows.push({at:Date.parse(a.start),title:a.label||'Keep awake',value:range(a.start,a.end),past:Date.parse(a.end)<=now(),appointment:true});
+      }
+    }
+    if(active&&!overdue){
+      const title=large?'Nap '+v.day.naps.length+' · Expected wake':'Expected wake';
+      rows.push({at:Date.parse(active.start),wake:Date.parse(active.expectedEnd),title,value:large?range(active.start,active.expectedEnd):clock(active.expectedEnd),focus:true});
+    }
+    upcoming.forEach((n,i)=>{
+      const focus=!active&&i===0;
+      rows.push({at:n.start,wake:n.end,planned:true,title:(focus?'Next · ':'')+'Nap '+n.ordinal,value:range(n.start,n.end),focus});
+    });
+    rows.sort((a,b)=>a.at-b.at);
+    let previousWake=v?.day.morning?Date.parse(v.day.morning):null;
+    function wakeGap(start){
+      if(!previousWake||start<=previousWake)return '';
+      const minutes=Math.round((start-previousWake)/60000);
+      return ' · '+Math.floor(minutes/60)+'h '+minutes%60+'m awake';
+    }
+    if(large&&v){
+      for(const row of rows){
+        if(row.planned)row.title+=wakeGap(row.at);
+        if(row.wake)previousWake=row.wake;
+      }
+    }
+    const limit=large?10:small?3:4;
+    const priority=r=>r.focus?0:r.past?3:r.appointment?2:1;
+    const visible=rows.slice().sort((a,b)=>priority(a)-priority(b)).slice(0,limit).sort((a,b)=>a.at-b.at);
+    const hidden=rows.length-visible.length;
+    const compact=visible.length>=3;
+    const dense=!large&&visible.length===4;
     w.addSpacer();
-    line(next.replace('Sleeping · Expected wake','Wake ~').replace('Planner unavailable · ','').replace(small?/ – .*$/:/$/,'') ,small?15:19,'#FAF6ED');
-    if(bed&&bed!==next){w.addSpacer(5);line(bed,14,'#E9D5AD');}
+    if(model.message){
+      if(small&&overdue){
+        label(w,'Wake time needs',14,'warn');
+        label(w,'updating',14,'warn');
+      }else label(w,model.message,small?12:15,'warn');
+    }
+    for(const row of visible){
+      const tone=row.past?'muted':row.focus?'accent':'text';
+      if(small){
+        if(row.focus){
+          label(w,row.title,11,'accent');
+          label(w,row.value,16);
+        }else label(w,row.title+'  '+row.value,13,tone);
+      }else{
+        pair(row.title,row.value,dense?12:compact?13:15,tone,row.focus&&!compact);
+      }
+      w.addSpacer(dense?1:compact?3:5);
+    }
+    if(!model.message&&!upcoming.length&&!active&&!large)label(w,'No more naps today',small?12:15,'muted');
+    if(hidden)label(w,'+'+hidden+' more in planner',11,'muted');
     w.addSpacer();
-    line('As of '+new Date().toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'}),11,'#B7C6C1');
-    w.refreshAfterDate=new Date(Date.now()+900000);
+    if(!small){
+      const target=v&&WW.wall(v.date,v.day.bedtime||v.settings.bedtime,v.settings.timezone);
+      if(bedtime||target)pair(bedtime?'Bedtime'+(large?wakeGap(bedtime):''):'Bedtime target',clock(bedtime||target),14,'bed');
+      w.addSpacer(3);
+      label(w,'Updated '+clock(Date.now()),11,'muted');
+    }
+    const boundaries=[active&&Date.parse(active.expectedEnd),upcoming[0]?.start,bedtime].filter(t=>t>now());
+    const delay=demo?900000:Math.min(900000,...boundaries.map(t=>t-now()+1000));
+    w.refreshAfterDate=new Date(Date.now()+Math.max(1000,delay));
     Script.setWidget(w);
   }
   function quickView(v){
@@ -340,10 +455,12 @@ async function runWakeWindow(runtime={}) {
     const latest=WW.reduce(configs).latest.settings;const s=latest?latest.value:WW.copy(WW.defaults);date=WW.parts(now(),s.timezone).date;
   }
   await load(date);
-  if(quick){output(quickView(snapshot));return;}
+  if(widget){showWidget(snapshot);return;}
+  if(quick){Script.setShortcutOutput(quickView(snapshot));return;}
   }catch(error){
     if(!quick)throw error;
-    output('Planner unavailable · '+error.message);return;
+    if(widget){showWidget(null);return;}
+    Script.setShortcutOutput('Planner unavailable · '+error.message);return;
   }
   let imported=null;
   if(!demo && input!=null && String(input).trim() && String(input).trim().toUpperCase()!=='OPEN'){
