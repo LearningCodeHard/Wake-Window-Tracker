@@ -1,7 +1,7 @@
 // Variables used by Scriptable.
 // icon-color: green; icon-glyph: moon;
-// Wake Window 2.4.0 — two-channel release support
-const APP_VERSION = "2.4.0";
+// Wake Window 2.4.1 — two-channel release support
+const APP_VERSION = "2.4.1";
 /* Wake Window V1 — pure scheduling, validation, and import functions. */
 const WW = (() => {
   const defaults = {
@@ -796,13 +796,13 @@ async function runWakeWindow(runtime={}) {
       : {bg:'#192125',text:'#E9EDEB',muted:'#B4BFBD',accent:'#A7C3B8',bed:'#F1BE84',warn:'#EBB8B0',panel:'#2A3936'};
     w.backgroundColor=new Color(colors.bg);
     w.url=URLScheme.forRunningScript();
-    const padding=small?10:14;
+    const padding=small?10:large?16:12;
     w.setPadding(padding,padding,padding,padding);
     const fmt=new Intl.DateTimeFormat('en-US',{timeZone:v?.settings.timezone||WW.defaults.timezone,hour:'numeric',minute:'2-digit'});
     const clock=value=>fmt.format(new Date(value)).replace(/\s+/g,' ');
     function range(start,end){
       let left=clock(start),right=clock(end);
-      if(small&&left.slice(-2)===right.slice(-2))left=left.slice(0,-3);
+      if(left.slice(-2)===right.slice(-2))left=left.slice(0,-3);
       return left+'–'+right;
     }
     function label(parent,value,size,tone='text'){
@@ -812,38 +812,47 @@ async function runWakeWindow(runtime={}) {
       t.lineLimit=1;
       t.minimumScaleFactor=0.72;
     }
-    function pair(title,value,size,tone='text',highlight=false){
+    function pair(title,value,size,tone='text',options={}){
       const row=w.addStack();
       row.centerAlignContent();
-      if(highlight){
+      const inset=options.inset??8;
+      const vertical=options.vertical??0;
+      row.setPadding(vertical,inset,vertical,inset);
+      if(options.highlight){
         row.backgroundColor=new Color(colors.panel);
-        row.cornerRadius=8;
-        row.setPadding(4,6,4,6);
+        row.cornerRadius=10;
       }
       label(row,title,size,tone);
-      row.addSpacer(4);
+      row.addSpacer(6);
       row.addSpacer();
-      label(row,value,size,tone);
+      label(row,value,options.valueSize??size,options.valueTone||tone);
+    }
+    function duration(minutes){
+      const hours=Math.floor(minutes/60);
+      const remainder=minutes%60;
+      if(!hours)return remainder+'m';
+      return hours+'h'+(remainder?' '+remainder+'m':'');
     }
     const model=v?widgetSchedule(v):{status:'Unavailable',message:'Open planner to retry',upcoming:[]};
     const title=testChannel?(demo?'TEST · Demo':'TEST'):'Graham';
     const warning=model.message||model.status.includes('Adjust');
     if(small)label(w,(testChannel?(demo?'Demo · ':'TEST · '):'')+model.status,11,warning?'warn':'accent');
-    else pair(title,model.status,13,warning?'warn':'accent');
+    else pair(title+' · '+model.status,'Updated '+clock(Date.now()),large?14:12,
+      warning?'warn':'accent',{valueSize:11,valueTone:'muted'});
     const rows=[];
     const {active,upcoming,bedtime,overdue}=model;
     if(large&&v){
       const d=v.day;
       if(d.morning)rows.push({at:Date.parse(d.morning),title:'Morning wake',value:clock(d.morning),past:true});
       d.naps.forEach((n,i)=>{
-        if(n.end)rows.push({at:Date.parse(n.start),wake:Date.parse(n.end),title:'Nap '+(i+1)+' · Recorded',value:range(n.start,n.end),past:true});
+        if(n.end)rows.push({at:Date.parse(n.start),wake:Date.parse(n.end),title:'Nap '+(i+1),value:range(n.start,n.end),past:true});
       });
       for(const a of d.planning.awake){
         rows.push({at:Date.parse(a.start),title:a.label||'Keep awake',value:range(a.start,a.end),past:Date.parse(a.end)<=now(),appointment:true});
       }
     }
     if(active&&!overdue){
-      const title=large?'Nap '+v.day.naps.length+' · Expected wake':'Expected wake';
+      const title=large?'Nap '+v.day.naps.length+' · Sleeping':'Expected wake';
       rows.push({at:Date.parse(active.start),wake:Date.parse(active.expectedEnd),title,value:large?range(active.start,active.expectedEnd):clock(active.expectedEnd),focus:true});
     }
     upcoming.forEach((n,i)=>{
@@ -855,11 +864,11 @@ async function runWakeWindow(runtime={}) {
     function wakeGap(start){
       if(!previousWake||start<=previousWake)return '';
       const minutes=Math.round((start-previousWake)/60000);
-      return ' · '+Math.floor(minutes/60)+'h '+minutes%60+'m awake';
+      return duration(minutes)+' awake';
     }
     if(large&&v){
       for(const row of rows){
-        if(row.planned)row.title+=wakeGap(row.at);
+        if(row.wake)row.gap=wakeGap(row.at);
         if(row.wake)previousWake=row.wake;
       }
     }
@@ -867,35 +876,68 @@ async function runWakeWindow(runtime={}) {
     const priority=r=>r.focus?0:r.past?3:r.appointment?2:1;
     const visible=rows.slice().sort((a,b)=>priority(a)-priority(b)).slice(0,limit).sort((a,b)=>a.at-b.at);
     const hidden=rows.length-visible.length;
-    const compact=visible.length>=3;
-    const dense=!large&&visible.length===4;
-    w.addSpacer();
-    if(model.message){
-      if(small&&overdue){
+    if(small){
+      w.addSpacer();
+      if(overdue){
         label(w,'Wake time needs',14,'warn');
         label(w,'updating',14,'warn');
-      }else label(w,model.message,small?12:15,'warn');
-    }
-    for(const row of visible){
-      const tone=row.past?'muted':row.focus?'accent':'text';
-      if(small){
+      }else if(model.message)label(w,model.message,12,'warn');
+      for(const row of visible){
         if(row.focus){
           label(w,row.title,11,'accent');
           label(w,row.value,16);
-        }else label(w,row.title+'  '+row.value,13,tone);
-      }else{
-        pair(row.title,row.value,dense?12:compact?13:15,tone,row.focus&&!compact);
+        }else label(w,row.title+'  '+row.value,13);
+        w.addSpacer(visible.length>=3?3:5);
       }
-      w.addSpacer(dense?1:compact?3:5);
-    }
-    if(!model.message&&!upcoming.length&&!active&&!large)label(w,'No more naps today',small?12:15,'muted');
-    if(hidden)label(w,'+'+hidden+' more in planner',11,'muted');
-    w.addSpacer();
-    if(!small){
+      if(!model.message&&!upcoming.length&&!active)label(w,'No more naps today',12,'muted');
+      if(hidden)label(w,'+'+hidden+' more in planner',11,'muted');
+      w.addSpacer();
+    }else{
+      // Share the available height across timeline events, including the
+      // spaces above the first row and before bedtime.
+      const count=visible.length;
+      const detailed=large&&count<=5;
+      const dense=large?count>=8:count>=4;
+      const size=large?(dense?13:16):(dense?12:count===3?14:15);
+      const focusPadding=dense?2:large?8:count===3?4:6;
+      if(model.message){
+        w.addSpacer();
+        label(w,model.message,14,'warn');
+      }
+      for(const row of visible){
+        w.addSpacer();
+        const tone=row.past?'muted':row.focus?'accent':'text';
+        const name=!detailed&&row.past&&row.wake?row.title+' · Recorded':row.title;
+        pair(name,row.value,size,tone,{
+          highlight:row.focus,
+          vertical:row.focus?focusPadding:0,
+          valueSize:row.focus?size+2:size
+        });
+        if(detailed&&row.wake){
+          const length=duration(Math.round((row.wake-row.at)/60000));
+          w.addSpacer(3);
+          const detail=row.past?'Recorded':row.gap;
+          const durationText=row.focus&&active?'Expected wake '+clock(row.wake):length+' nap';
+          pair(detail||'Nap length',durationText,12,'muted');
+        }
+      }
+      if(!large&&!model.message&&!count){
+        w.addSpacer();
+        label(w,'No more naps today',14,'muted');
+      }
+      if(hidden){
+        w.addSpacer(2);
+        label(w,'+'+hidden+' more in planner',11,'muted');
+      }
+      w.addSpacer();
       const target=v&&WW.wall(v.date,v.day.bedtime||v.settings.bedtime,v.settings.timezone);
-      if(bedtime||target)pair(bedtime?'Bedtime'+(large?wakeGap(bedtime):''):'Bedtime target',clock(bedtime||target),14,'bed');
-      w.addSpacer(3);
-      label(w,'Updated '+clock(Date.now()),11,'muted');
+      if(bedtime||target){
+        pair(bedtime?'Bedtime':'Bedtime target',clock(bedtime||target),large?16:14,'bed');
+        if(large&&bedtime&&wakeGap(bedtime)){
+          w.addSpacer(3);
+          pair('Final wake window',wakeGap(bedtime).replace(' awake',''),12,'muted');
+        }
+      }
     }
     const boundaries=[active&&Date.parse(active.expectedEnd),upcoming[0]?.start,bedtime].filter(t=>t>now());
     const delay=demo?900000:Math.min(900000,...boundaries.map(t=>t-now()+1000));

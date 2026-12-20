@@ -34,7 +34,22 @@ async function run(store,commands=[],input='OPEN',runtime=null){
  if(runtime){const m=JSON.parse(fs.readFileSync(require('node:path').join(__dirname,'../channels/'+runtime.channel+'.json'),'utf8'));code=fs.readFileSync(require('node:path').join(__dirname,'../'+m.path),'utf8')+'\nawait module.exports.run(runtime);';}
  const fn=new AsyncFunction('args','FileManager','UUID','Keychain','WebView','Script','Alert','Date','module','runtime','config','ListWidget','Color','Font','URLScheme',code);
  await fn({shortcutParameter:input},{iCloud:()=>manager},{string:()=>String(++store.serial).padStart(8,'0')},{contains:k=>store.keys?.has(k)||k==='ww_device_v1',get:k=>store.keys?.get(k)||'test-device',set:(k,v)=>(store.keys??=new Map()).set(k,v)},WebView,{setWidget:w=>store.widget=w,setShortcutOutput:v=>store.output=v,complete:()=>{assert.ok(dismissed,'script must stay alive until dashboard dismissal');finished=true;}},Alert,FixedDate,{exports:{}},runtime,store.config,
-   class {constructor(){this.lines=[];}setPadding(){}addSpacer(){}addStack(){return this;}centerAlignContent(){}addText(t){this.lines.push(t);return {};}},
+   class {
+     constructor(){this.lines=[];this.rows=[];this.gaps=[];}
+     setPadding(){}
+     addSpacer(size){this.gaps.push(size);}
+     addStack(){
+       const widget=this;
+       const row={
+         setPadding(...padding){this.padding=padding;},
+         centerAlignContent(){},addSpacer(){},
+         addText(t){return widget.addText(t);}
+       };
+       this.rows.push(row);
+       return row;
+     }
+     addText(t){this.lines.push(t);return {};}
+   },
    class {constructor(hex){this.hex=hex;}},{semiboldSystemFont:n=>n},{forRunningScript:()=>'scriptable:///run/test'});
  return {snap,responses,alerts,finished,presented,dismissed};
 }
@@ -370,7 +385,7 @@ test('History respects corrections, deletes, date range, active naps and evidenc
  const h=await read();assert.equal(h.days,4);assert.equal(h.skipped,1);assert.equal(h.rows[0].avg,60);assert.equal(h.rows[0].suggested,null);
  put('2026-10-04','last','15:00');const h2=await read();assert.equal(h2.rows[0].suggested,60);
 });
-const widgetRuntime={...v23,version:'2.4.0'};
+const widgetRuntime={...v23,version:'2.4.1'};
 async function renderWidget(store,size,runtime=widgetRuntime){
   store.config={runsInWidget:true,widgetFamily:size};
   const files=[...store.files];
@@ -388,10 +403,13 @@ test('Widget size controls schedule detail and reads the selected theme',async()
   assert.match(small,/Demo · Suggested Next · Nap 2 2:00–3:00 PM Nap 3 5:00–6:00 PM/);
   assert.doesNotMatch(small,/Bedtime|Recorded/);
   const medium=await renderWidget(store,'medium');
-  assert.match(medium,/Suggested.*Nap 2.*Nap 3.*Bedtime 8:00 PM Updated/);
+  assert.match(medium,/Suggested Updated.*Nap 2 2:00–3:00 PM Nap 3 5:00–6:00 PM Bedtime 8:00 PM/);
   assert.doesNotMatch(medium,/Recorded/);
+  assert.ok(store.widget.rows.every(row=>row.padding[1]===8&&row.padding[3]===8));
+  assert.equal(store.widget.rows[1].backgroundColor.hex,'#CBD8CF');
   const large=await renderWidget(store,'large');
-  assert.match(large,/Nap 1 · Recorded.*Nap 2.*awake.*Nap 3.*Bedtime/);
+  assert.equal(store.widget.gaps.filter(g=>g===undefined).length,4);
+  assert.match(large,/Nap 1 11:00 AM–12:00 PM Recorded 1h nap.*Nap 2 2:00–3:00 PM 2h awake.*Nap 3.*Bedtime 8:00 PM Final wake window 2h/);
 });
 const folderWidget={...widgetRuntime,mode:'folder'};
 test('An active nap shows expected wake first and expires explicitly',async()=>{
