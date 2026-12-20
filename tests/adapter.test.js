@@ -32,7 +32,7 @@ async function run(store,commands=[],input='OPEN',runtime=null){
  if(store.bookmarks){manager.bookmarkExists=n=>Object.prototype.hasOwnProperty.call(store.bookmarks,n);manager.bookmarkedPath=n=>store.bookmarks[n];}
  let code=source;
  if(runtime){const m=JSON.parse(fs.readFileSync(require('node:path').join(__dirname,'../channels/'+runtime.channel+'.json'),'utf8'));code=fs.readFileSync(require('node:path').join(__dirname,'../'+m.path),'utf8')+'\nawait module.exports.run(runtime);';}
- const fn=new AsyncFunction('args','FileManager','UUID','Keychain','WebView','Script','Alert','Date','module','runtime','config','ListWidget','Color','Font','URLScheme',code);
+ const fn=new AsyncFunction('args','FileManager','UUID','Keychain','WebView','Script','Alert','Date','module','runtime','config','ListWidget','Color','Font','URLScheme','Size',code);
  await fn({shortcutParameter:input},{iCloud:()=>manager},{string:()=>String(++store.serial).padStart(8,'0')},{contains:k=>store.keys?.has(k)||k==='ww_device_v1',get:k=>store.keys?.get(k)||'test-device',set:(k,v)=>(store.keys??=new Map()).set(k,v)},WebView,{setWidget:w=>store.widget=w,setShortcutOutput:v=>store.output=v,complete:()=>{assert.ok(dismissed,'script must stay alive until dashboard dismissal');finished=true;}},Alert,FixedDate,{exports:{}},runtime,store.config,
    class {
      constructor(){this.lines=[];this.rows=[];this.gaps=[];}
@@ -42,7 +42,14 @@ async function run(store,commands=[],input='OPEN',runtime=null){
        const widget=this;
        const row={
          setPadding(...padding){this.padding=padding;},
-         centerAlignContent(){},addSpacer(){},
+         centerAlignContent(){},addSpacer(){},layoutVertically(){},
+         addStack(){return widget.addStack();},
+         addDate(date){
+           return {
+             applyTimerStyle(){widget.lines.push('elapsed@'+date.toISOString());},
+             applyOffsetStyle(){widget.lines.push('offset@'+date.toISOString());}
+           };
+         },
          addText(t){return widget.addText(t);}
        };
        this.rows.push(row);
@@ -50,7 +57,7 @@ async function run(store,commands=[],input='OPEN',runtime=null){
      }
      addText(t){this.lines.push(t);return {};}
    },
-   class {constructor(hex){this.hex=hex;}},{semiboldSystemFont:n=>n},{forRunningScript:()=>'scriptable:///run/test'});
+   class {constructor(hex){this.hex=hex;}},{semiboldSystemFont:n=>n},{forRunningScript:()=>'scriptable:///run/test'},class {constructor(width,height){this.width=width;this.height=height;}});
  return {snap,responses,alerts,finished,presented,dismissed};
 }
 const command=(id,action,data)=>({id,action,data});
@@ -385,7 +392,7 @@ test('History respects corrections, deletes, date range, active naps and evidenc
  const h=await read();assert.equal(h.days,4);assert.equal(h.skipped,1);assert.equal(h.rows[0].avg,60);assert.equal(h.rows[0].suggested,null);
  put('2026-10-04','last','15:00');const h2=await read();assert.equal(h2.rows[0].suggested,60);
 });
-const widgetRuntime={...v23,version:'2.4.1'};
+const widgetRuntime={...v23,version:'2.4.2'};
 async function renderWidget(store,size,runtime=widgetRuntime){
   store.config={runsInWidget:true,widgetFamily:size};
   const files=[...store.files];
@@ -400,15 +407,16 @@ test('Widget size controls schedule detail and reads the selected theme',async()
   await run(store,[command(1,'appearance',{theme:'light'})],'OPEN',widgetRuntime);
   const small=await renderWidget(store,'small');
   assert.equal(store.widget.backgroundColor.hex,'#DED8CD');
-  assert.match(small,/Demo · Suggested Next · Nap 2 2:00–3:00 PM Nap 3 5:00–6:00 PM/);
-  assert.doesNotMatch(small,/Bedtime|Recorded/);
+  assert.match(small,/Demo · Suggested Next nap in 2h Nap 2 2:00–3:00 PM Nap 3 5:00–6:00 PM Bedtime 8:00 PM/);
+  assert.doesNotMatch(small,/Recorded/);
   const medium=await renderWidget(store,'medium');
-  assert.match(medium,/Suggested Updated.*Nap 2 2:00–3:00 PM Nap 3 5:00–6:00 PM Bedtime 8:00 PM/);
+  assert.match(medium,/Suggested Updated.*Awake 0m Next nap in 2h Nap 2 · 1h 2:00–3:00 PM Nap 3 · 1h 5:00–6:00 PM Bedtime · 2h final wake 8:00 PM/);
   assert.doesNotMatch(medium,/Recorded/);
-  assert.ok(store.widget.rows.every(row=>row.padding[1]===8&&row.padding[3]===8));
-  assert.equal(store.widget.rows[1].backgroundColor.hex,'#CBD8CF');
+  assert.ok(store.widget.rows.filter(row=>row.padding).every(row=>row.padding[1]===8&&row.padding[3]===8));
+  assert.equal(store.widget.rows.find(row=>row.backgroundColor).backgroundColor.hex,'#CBD8CF');
   const large=await renderWidget(store,'large');
-  assert.equal(store.widget.gaps.filter(g=>g===undefined).length,4);
+  assert.match(large,/Daytime sleep 1h Naps done 1 of 3 Next nap in 2h/);
+  assert.equal(store.widget.rows.filter(r=>r.size?.width===1.5).length,3);
   assert.match(large,/Nap 1 11:00 AM–12:00 PM Recorded 1h nap.*Nap 2 2:00–3:00 PM 2h awake.*Nap 3.*Bedtime 8:00 PM Final wake window 2h/);
 });
 const folderWidget={...widgetRuntime,mode:'folder'};
@@ -420,7 +428,11 @@ test('An active nap shows expected wake first and expires explicitly',async()=>{
     const value={start:W.wall(date,'11:00',W.defaults.timezone),end:null,expectedEnd:W.wall(date,expectedEnd,W.defaults.timezone)};
     store.files.set('/testing/events/'+date+'__active.json',JSON.stringify({schema:1,id:'a',entity:'nap:'+date+':a',at:new Date(fixed).toISOString(),value}));
     const text=await renderWidget(store,'small',folderWidget);
-    if(expectedEnd==='12:45')assert.match(text,/Expected wake 12:45 PM.*Nap 2/);
+    if(expectedEnd==='12:45'){
+      assert.match(text,/Wake offset@2026-10-05T16:45:00.000Z Wake 12:45 PM.*Nap 2/);
+      const medium=await renderWidget(store,'medium',folderWidget);
+      assert.match(medium,/Asleep elapsed@2026-10-05T15:00:00.000Z Wake offset@.*Expected wake 12:45 PM/);
+    }
     else assert.match(text,/Wake time needs updating/);
   }
 });
@@ -443,7 +455,7 @@ test('Large widget keeps the next naps and bedtime when appointments fill the da
   const r=await run(store,commands,'OPEN',folderWidget);
   assert.equal(r.snap.day.planning.awake.length,10);
   const text=await renderWidget(store,'large',folderWidget);
-  assert.match(text,/Next · Nap 1.*more in planner.*Bedtime/);
+  assert.match(text,/Next · Nap 1.*Bedtime.*more in planner/);
 });
 test('After the last allowed nap small reports no more naps',async()=>{
   const store=testStorage();
