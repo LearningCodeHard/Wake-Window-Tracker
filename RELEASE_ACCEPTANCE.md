@@ -1,3 +1,9 @@
+# 2.3.0 · December 20, 2026
+
+User authorized promotion of TEST 16 to production 10. All 236 JavaScript and 6 release checks passed. Device validation of the widget and live history remains unconfirmed.
+
+SHA-256 `bd484e515b87d0f93a9f884a25b5f34c239ea4d8fc70e5d6268427ec71c120c7`
+
 # 2.2.0 · December 17, 2026
 
 Approved promotion of TEST 15 to production 9. Appearance, profile choices, Undo and Quick View passed on iPhone. Quick View after edits passed in simulated folder mode. Persistent device check pending.
