@@ -1,3 +1,9 @@
+# 2.5.0 · December 20, 2026
+
+Cameron approved the day simulator and side-by-side comparison for production. Production sequence 12 uses the exact artifact from TEST sequence 20. All 244 JavaScript checks and 6 release checks passed.
+
+SHA-256 `75dd42a4913232610f6cfc67a9e7a267efff2fa64f18c048bd5ef1f914f30dd7`
+
 # 2.4.2 · December 20, 2026
 
 Cameron approved TEST sequence 19 for production sequence 11. The widget redesign passed 241 JavaScript checks and 6 release checks.
