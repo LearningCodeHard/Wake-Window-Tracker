@@ -145,7 +145,92 @@ async function historySheet(){
     '<p>Based on at least 5 days per measure and a difference of 10 minutes or more. Suggestions stay within your ranges. No settings change automatically.</p>',
     '<button onclick="closeSheet()">Done</button><button class="save" onclick="settingsSheet()">Planner Settings</button>');
 }
-function moreSheet(){openSheet('More',`<div class="nap-menu"><button onclick="refreshFromMore()">Refresh Shared Day</button><button onclick="settingsSheet()">Planner Settings</button>${S.undo?'<button onclick="undoSheet()">Undo '+esc(S.undo.label)+'</button>':''}<button onclick="historySheet()">Sleep History</button><button onclick="updatesSheet()">Updates</button></div>`);}
+function simulationSheet(){
+  const morning=S.day.morning?WW.parts(S.day.morning,S.settings.timezone).time:'07:00';
+  const bedtime=S.day.bedtime||S.settings.bedtime;
+  function controls(side,count){
+    const options=Array.from({length:7},(_,n)=>
+      `<option value="${n}" ${n===count?'selected':''}>${n} nap${n===1?'':'s'}</option>`).join('');
+    return `<section class="sim-controls" id="scenario${side}">
+      <h3>Plan ${side}</h3>
+      <div class="field"><label for="simCount${side}">Nap count</label>
+      <select id="simCount${side}"><option value="auto">Automatic</option>${options}</select></div>
+      ${field('Target bedtime','simBed'+side,'time',bedtime)}
+    </section>`;
+  }
+  openSheet('Simulate a Day',`<div id="simulator" onchange="runSimulation()">
+    <p>Preview a fresh day using your wake windows and nap lengths. Today’s records, pins and appointments stay separate.</p>
+    <div class="sim-top">${field('Morning wake','simWake','time',morning)}
+      <label class="check-row"><input id="simCompare" type="checkbox" onchange="toggleSimulation()">Compare</label>
+    </div>
+    <div class="sim-grid" id="simInputs">${controls('A',-1)}${controls('B',3)}</div>
+    <div id="simResults" aria-live="polite"></div>
+    </div>`);
+  $('scenarioB').hidden=true;
+  $('scenarioB').dataset.initial='true';
+  runSimulation();
+}
+function toggleSimulation(){
+  const compare=$('simCompare').checked;
+  $('scenarioB').hidden=!compare;
+  $('simInputs').classList.toggle('split',compare);
+  if(compare&&$('scenarioB').dataset.initial){
+    $('simBedB').value=$('simBedA').value;
+    if($('simCountA').value==='auto')$('simCountA').value='2';
+    if($('simCountA').value==='3')$('simCountB').value='2';
+    delete $('scenarioB').dataset.initial;
+  }
+}
+function runSimulation(){
+  const sides=$('simCompare').checked?['A','B']:['A'];
+  const wake=$('simWake').value;
+  const plans=sides.map(side=>{
+    try{
+      const count=$('simCount'+side).value;
+      const plan=WW.simulateDay(S.date,S.settings,wake,$('simBed'+side).value,count==='auto'?null:Number(count));
+      const naps=plan.events.filter(e=>e.kind==='nap');
+      const sleep=naps.reduce((total,n)=>total+n.minutes,0);
+      return {plan,naps,sleep};
+    }catch(error){return {error:error.message};}
+  });
+  const cells=[];
+  function row(render){
+    for(const [i,p] of plans.entries())cells.push(render(p,i));
+  }
+  function cell(title,value,note='',style=''){
+    return `<div class="sim-cell ${style}"><small>${esc(title)}</small><strong>${esc(value)}</strong>${note?`<span>${esc(note)}</span>`:''}</div>`;
+  }
+  row(({plan,error},i)=>{
+    const name='Plan '+sides[i];
+    if(error)return cell(name,'Check inputs',error,'sim-warning');
+    const offset=plan.deviation;
+    const note=offset?dur(Math.abs(offset))+(offset>0?' later':' earlier')+' than target':'On target';
+    return cell(name+' · Bedtime',fmt(plan.bedtime),note,offset?'sim-warning':'sim-good');
+  });
+  row(({plan,naps,sleep})=>plan?cell('Daytime sleep',dur(sleep),naps.length+' nap'+(naps.length===1?'':'s')):'<div></div>');
+  row(({plan})=>plan?cell('Morning wake',fmt(plan.anchor)):'<div></div>');
+  const maxCount=Math.max(...plans.map(p=>p.naps?.length||0));
+  for(let i=0;i<maxCount;i++){
+    row(({plan,naps})=>{
+      if(!plan)return '<div></div>';
+      const n=naps[i];
+      if(!n)return cell('Nap '+(i+1),'—','','sim-empty');
+      const previous=i?naps[i-1].end:plan.anchor;
+      const awake=dur(Math.round((n.start-previous)/60000));
+      const start=fmt(n.start),end=fmt(n.end);
+      const left=start.slice(-2)===end.slice(-2)?start.slice(0,-3):start;
+      return cell('Nap '+(i+1)+' · '+dur(n.minutes),left+'–'+end,awake+' awake before');
+    });
+  }
+  row(({plan})=>{
+    if(!plan)return '<div></div>';
+    const final=plan.events[plan.events.length-1];
+    return cell('Final wake window',dur(final.minutes),fmt(final.start)+' to '+fmt(plan.bedtime));
+  });
+  $('simResults').innerHTML=`<div class="sim-grid ${sides.length===2?'split':''}">${cells.join('')}</div>`;
+}
+
+function moreSheet(){openSheet('More',`<div class="nap-menu"><button onclick="refreshFromMore()">Refresh Shared Day</button><button onclick="settingsSheet()">Planner Settings</button>${S.undo?'<button onclick="undoSheet()">Undo '+esc(S.undo.label)+'</button>':''}<button onclick="simulationSheet()">Simulate a Day</button><button onclick="historySheet()">Sleep History</button><button onclick="updatesSheet()">Updates</button></div>`);}
 function updatesSheet(){
   const info=S.release&&S.release.updateInfo;
   const controls=info?info.actions.map(a=>`<button onclick="applyUpdateControl(${esc(JSON.stringify(a.id))})"${a.enabled?'':' disabled'}>${esc(a.label)}</button>`).join(''):'';

@@ -23,7 +23,7 @@ const WWPlanning = (() => {
     }
     return v;
   }
-  function alternatives(day,s,now=Date.now(),compare=false){
+  function alternatives(day,s,now=Date.now(),compare=false,exactCount=null){
     const data=validatePlanning(day.planning||{awake:[],pins:[]},day.date,s);
     const base=W.planningAnchor(day,s,now),actual=W.validateDay(day,s,now),countActual=actual.length;
     const notes=[];
@@ -67,7 +67,7 @@ const WWPlanning = (() => {
       }
       for(let count=0;count<=limit&&states.size;count++){
         let best;
-        if(count>=required){
+        if(count>=required&&(exactCount===null||countActual+count===exactCount)){
           for(const [cursor,state] of states){
             const low=Math.max(cursor+(flexible?1:s.final.min),minimumBed,count===0?elapsed:0);
             const high=Math.min(flexible?horizon:cursor+s.final.max,horizon);
@@ -166,6 +166,22 @@ const WWPlanning = (() => {
       ?`The closest bedtime for this option is ${Math.abs(p.deviation)} minutes ${p.deviation>0?'later':'earlier'} than target.`
       :'This plan fits the bedtime target.')+(base.activeNap?' Remaining times use the expected wake.':'')}));
   }
+  // Start the solver at simulated morning wake, even when today is already underway.
+  function simulateDay(date,settings,wake,bedtime,count=null){
+    if(!wake||!bedtime)throw Error('Enter wake time and bedtime.');
+    const morning=W.wall(date,wake,settings.timezone);
+    const start=Date.parse(morning);
+    const target=Date.parse(W.wall(date,bedtime,settings.timezone));
+    if(target<=start)throw Error('Choose a bedtime after morning wake on the same day.');
+    if(count!==null&&(!Number.isInteger(count)||count<0||count>6))
+      throw Error('Choose between zero and six naps.');
+    const simulated=count===null?settings:{...settings,napTarget:count,napMax:count};
+    const day={date,morning,bedtime,naps:[],planning:{awake:[],pins:[]}};
+    const result=alternatives(day,simulated,start,false,count)[0];
+    if(!result?.bedtime)throw Error('This day extends past midnight. Try an earlier wake or fewer naps.');
+    return result;
+  }
+  W.simulateDay=simulateDay;
   const plan=(day,s,now)=>alternatives(day,s,now)[0];
   W.validatePlanning=validatePlanning;W.napIdentity=identity;W.plan=plan;W.alternatives=alternatives;
   return W;

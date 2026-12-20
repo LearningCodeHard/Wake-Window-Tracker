@@ -124,3 +124,38 @@ test('both bedtime choices keep an exact last nap',()=>{
  assert.deepEqual(opts.map(p=>p.bedtime),[ms('19:09'),ms('20:00')]);
  for(const p of opts){const nap=p.events.find(e=>e.kind==='nap');assert.equal(nap.start,ms('14:59'));assert.equal(nap.end,ms('16:09'));}
 });
+
+test('Simulation honors exact counts and reports feasible bedtime versus target',()=>{
+  const before=JSON.stringify(s);
+  const two=W.simulateDay(date,s,'07:00','20:00',2);
+  const three=W.simulateDay(date,s,'07:00','20:00',3);
+  assert.equal(two.totalNaps,2);
+  assert.equal(two.bedtime,ms('19:00'));
+  assert.equal(two.deviation,-60);
+  assert.equal(three.totalNaps,3);
+  assert.equal(three.bedtime,ms('20:00'));
+  assert.equal(three.deviation,0);
+  assert.equal(JSON.stringify(s),before);
+  for(const plan of [two,three]){
+    let t=ms('07:00');
+    for(const e of plan.events){
+      assert.equal(e.start,t);
+      assert.equal(e.end-e.start,e.minutes*60000);
+      t=e.end;
+    }
+    assert.equal(t,plan.bedtime);
+  }
+});
+test('Same count can target different bedtimes without changing shared limits',()=>{
+  const settings={...s,napTarget:1,napMax:1};
+  for(const bedtime of ['18:00','19:00']){
+    const p=W.simulateDay(date,settings,'07:00',bedtime,2);
+    assert.equal(p.totalNaps,2);
+    assert.equal(p.bedtime,ms(bedtime));
+  }
+  assert.ok(W.simulateDay(date,settings,'07:00','19:00').totalNaps<=1);
+  assert.equal(settings.napMax,1);
+  assert.throws(()=>W.simulateDay(date,s,'09:00','08:00',2),/after morning/);
+  assert.throws(()=>W.simulateDay(date,s,'21:00','22:00',3),/midnight/);
+  assert.throws(()=>W.simulateDay(date,s,'07:00','20:00',7),/six/);
+});

@@ -386,3 +386,22 @@ test('Transition comparison includes bedtime and final wake window for both coun
  assert.match(html,/2 naps.*Final wake window.*3 naps.*Final wake window/);
  assert.equal(s.run("transitionSummary(WW.alternatives(S.day,{...S.settings,napMax:2,napTarget:2},clock(),true),true)"),'');
 });
+
+test('Simulate a Day compares independent plans without sending commands to shared storage',()=>{
+  const s=screen();
+  const before=s.run('JSON.stringify(S)');
+  s.run('moreSheet()');
+  assert.match(s.nodes.get('modalBody').innerHTML,/Simulate a Day/);
+  s.run('simulationSheet()');
+  const html=()=>s.nodes.get('simResults').innerHTML;
+  assert.match(html(),/Plan A · Bedtime/);
+  assert.doesNotMatch(html(),/Plan B/);
+  s.run("$('simCompare').checked=true;toggleSimulation();runSimulation()");
+  assert.match(html(),/Plan A · Bedtime.*7:00 PM.*1h earlier.*Plan B · Bedtime.*8:00 PM.*On target.*2 naps.*3 naps/);
+  s.run("$('simCountB').value='2';$('simBedB').value='18:00';runSimulation()");
+  assert.match(html(),/Plan A · Bedtime.*7:00 PM.*Plan B · Bedtime.*6:00 PM.*2 naps.*2 naps/);
+  s.run("$('simBedB').value='06:00';runSimulation()");
+  assert.match(html(),/7:00 PM.*Check inputs.*after morning wake/);
+  assert.equal(s.run('JSON.stringify(S)'),before);
+  assert.equal(s.context.__queue.length,0);
+});
